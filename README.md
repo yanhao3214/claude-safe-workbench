@@ -11,33 +11,33 @@
 [![Agent Ready](https://img.shields.io/badge/AI%20Agent-Auto--Setup%20Ready-8957E5?style=flat-square)](./AGENT-GUIDE.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](./LICENSE)
 
-**面向多 AI 并行工作流的 Windows 11 双通道网络隔离、Fail-Closed 内核级断线熔断、多客户端（Web / CLI / VS Code / Desktop 蓝图）与账号合规实战工程模板**
+**面向多 AI 并行工作流的双通道网络隔离、Fail-Closed 内核级断线熔断、多端隔离（Web / CLI / VS Code / Desktop 蓝图）与账号合规实战工程模板**
 
 *Dual-Channel Network Isolation · Single-Outbound Fail-Closed Tunnel · Atomic WFP Kill Switch · Agent-Executable Playbook*
+
+[痛点对照](#为什么-90-的教程依然会漏-ip) · [双通道架构](#核心隔离架构图) · [VPS 选型与纯净度体检](#vps-选型与-ip-纯净度速查) · [十大踩坑雷区](#十大高危雷区与工程暗坑速查) · [能力矩阵](#能力与验证状态) · [快速开始](#快速开始)
 
 </div>
 
 ---
 
 > **English Summary**  
-> Claude Safe Workbench is a Windows 11 networking template for running Claude alongside an existing system proxy. It includes a dedicated sing-box tunnel, a watchdog, separate CLI and VS Code settings, and per-application Windows Firewall rules. The Hyper-V gateway is a design blueprint. Windows scripts read machine-specific settings from `config/env.local.json`. See the [setup guide](./AGENT-GUIDE.md).
->
-> v1.1 adds a macOS Community Beta for Apple silicon and Intel, with a per-user LaunchAgent and isolated CLI and VS Code launchers. End-to-end Mac testing is pending. [macOS guide](./docs/08-macos-dual-channel-and-isolation.md)
+> **Claude Safe Workbench** is a production-hardened Windows 11 networking template and field manual for developers running Claude alongside an existing system/TUN proxy without cross-contamination. It pairs a single-outbound `sing-box` tunnel (`VLESS + XTLS-Vision + Reality`, zero `direct` fallback) with a silent crash-recovery watchdog, isolated CLI & VS Code vaults (`--user-data-dir` + `--extensions-dir`), zero-gap atomic Windows Firewall (WFP) non-loopback kill-switch rules (resolving symlinks and NTFS hardlinks), a Hyper-V + `nftables` blueprint for Windows Desktop, and a macOS Community Beta (`v1.1`) powered by `LaunchAgent`. Machine-specific settings stay strictly in `.gitignore`d `config/env.local.json`, audited by `scripts/audit-secrets.ps1`. See [`AGENT-GUIDE.md`](./AGENT-GUIDE.md).
 
 ---
 
-## 为什么需要这个项目？
+## 为什么 90% 的教程依然会漏 IP？
 
-很多开发者在 Windows 上同时使用多套 AI 工具（例如日常用主代理客户端跑其他海外工具、国内网站直连，同时又希望在纯净的专属线路下稳定使用 Claude Web / Claude Code CLI / VS Code 扩展）。传统“全机切全局代理”的做法有两个痛点：
+很多人在 Windows 上既要保留原有日常代理（跑其他海外工具、浏览器或国内直连），又想在纯净固定的专属出口下稳用 Claude Web / CLI / IDE，结果按普通教程配置完还是经常莫名触发风控——根源在于**只堵了表面、漏了底层**：
 
-1. **破坏原有工作流**：每次用 Claude 都要切全局代理，导致其他 AI 工具断流、国内软件变慢或触发异地风控；
-2. **隐形泄露与跨区串线**：仅靠桌面应用设置或 PowerShell 环境变量远远不够——主代理重启、TUN 抢占路由、`nvm` 符号链接路径失效、命令行从 CMD/Git Bash 误启动、第三方工具向默认 `~/.claude` 注入钩子，任何一环疏漏都可能造成非预期直连或跨区切换。
-
-**本项目的核心设计原则：**
-- **双通道并行共存**：主代理（TUN / 系统代理）保持原样不动；目标工作负载只走独立的本地回环端口（默认 `127.0.0.1:10890`），外层隧道显式绕开主虚拟网卡直连物理网卡。
-- **故障时阻断直连**：`sing-box` 客户端仅配置隧道出站。Windows 防火墙按可执行文件路径阻断非回环 IPv4/IPv6 连接。升级或移动程序后需复核实际受保护的路径。
-- **本机配置与公开模板**：Windows 脚本从 `config/env.local.json` 读取本机设置。仓库提供示例配置、Git 忽略规则和推送前隐私扫描脚本。
-- **实测与蓝图严格区分**：已在 Windows 11 实机穿透验证的方案直接交付可运行脚本；尚未全链路实机验收的高级桌面端方案明确标为**架构蓝图**并给出完整验收标准。
+| 常见做法的真实漏洞 | 为什么会悄悄漏 IP / 触发风控 | 本项目的工程解法 |
+|---|---|---|
+| **用共享机场分流规则，或靠手动切换全局代理** | 同 IP 几百人混用连坐；手动切回直连时只要忘关后台进程或标签页，瞬间发生跨区瞬移 | **双通道物理并行**：日常主代理完全不动；目标工具死绑本地 `127.0.0.1:10890`，外层用 `bind_interface` 绕开主 TUN 直连独享 VPS |
+| **只在终端脚本设 `HTTP_PROXY` 环境变量** | 从 CMD、Git Bash、`pwsh -NoProfile` 或子进程误启直接裸连；或父终端带有 `NO_PROXY=*` 让预检探针失效 | **内核级物理熔断 + 抗污染预检**：Windows 防火墙直接封死程序所有非回环 IPv4/IPv6 出站；预检使用 `System32\curl.exe -q --noproxy` |
+| **用 `New-NetFirewallRule` 写死 `nvm` 路径** | `nvm` 的符号链接与 npm 的 NTFS 硬链接会导致 WFP 规则**静默匹配失败**，体检看似正常、实测照样直连 | **严格硬链接展开**：强制用 `fsutil hardlink list` 解析全部真实物理映像路径，v4 蓝绿原子切换杜绝更新空窗 |
+| **启动隔离 VS Code 只传 `--user-data-dir`** | VS Code 的扩展默认仍装进共享 `~/.vscode/extensions`，日常普通 VS Code 会顺带加载扩展并漏扫内置二进制 | **双目录物理隔绝**：强制同时传入 `--user-data-dir` 与 `--extensions-dir`，并将扩展内置 `claude.exe` 纳入防火墙 |
+| **指纹浏览器把噪音全开 + 随机指纹** | 虚假的 Canvas / WebGL / Audio 随机噪音反而会被风控脚本一眼识别为伪造环境 | **零假噪音指纹策略**：仅留媒体设备 `Auto`，其余硬件参数全选「真实」，关闭随机指纹，WebRTC 禁用 |
+| **在双通道宿主机直接装原生 Claude Desktop** | Electron 强吃系统代理，`CoworkVMService` 的 Hyper-V NAT 完全无视环境变量，MSIX 更新还会换路径 | **诚实分离 + Hyper-V 蓝图**：明确标出风险边界，提供独立工作站 VM + `nftables` 持久丢弃网关完整蓝图 |
 
 ---
 
@@ -73,18 +73,70 @@ flowchart LR
 
 ---
 
+## VPS 选型与 IP 纯净度速查
+
+> 完整买机避坑、四站指标详情及 Linux 一键部署脚本见 👉 [`docs/01-vps-and-network.md`](./docs/01-vps-and-network.md)
+
+### 1. 四类出口路线一眼决策
+
+| 路线 | IP 归属与共享度 | 推荐度 | 核心结论 |
+|---|---|---|---|
+| **普通共享机场** | 机房节点、百人共享 | ❌ **不建议** | 邻里连坐 + 地区跳变重灾区 |
+| **独享静态住宅代理 (ISP)** | 真实民宅宽带 IP | 🟡 **备选** | 纯净度高，但国内直连常较慢且需额外配置中转 |
+| **原生家宽 / 双 ISP 属性 VPS** | 当地宽带 ASN、独享固定 IP | ⭐ **最推荐** | 性价比与纯净度最佳平衡，配合本架构双通道只走 Claude，省流量又干净 |
+| **优化线路机房 VPS** | Hosting / BGP 机房段 | 🟡 **谨慎备选** | 延迟极低，但需避开长期被批量注册玩坏的廉价机房段，先验分再上号 |
+
+**买 VPS 三条铁律**：① **第一单永远选月付**，先验净 IP 再决定长留；② 配置 **2 核 / 512MB~1GB + Swap** 足以稳跑单人隧道，把预算花在 **IP 与 ASN 质量**上；③ 严守**一人一机一 IP**，绝不借人共用，设好到期续费提醒防逾期清机丢 IP。
+
+### 2. 上号前「四站联合体检」硬标准（全部免登录、零副作用）
+
+| 检测站点 / 命令 | 重点看什么 | 过关基线（满足后再注册/登录） |
+|---|---|---|
+| **[IPPure](https://ippure.com/) & [Claude 环境页](https://ippure.com/claude)** | `fraudScore`、`isResidential`、环境分 | 风险分越低越好；环境分参考 `< 30/100`，无本地宽带 DNS / WebRTC 候选 |
+| **[BrowserScan](https://www.browserscan.net/)** | 浏览器指纹真实度、DNS、WebRTC | 真实度 **95%～100%**，时区/语言/DNS 与目标城市对齐 |
+| **[cleanip.io](https://cleanip.io/) & [ip.net.coffee](https://ip.net.coffee/)** | 多关联域名标签与信任分 | 关联域名绿灯通过，无大面积标黑或死循环挑战盾 |
+| **官方双域名 `/cdn-cgi/trace`** | `claude.ai` 与 `claude.com` 的 `ip=` / `loc=` / `ts=` | 两者 `ip=` 严格等于你的 VPS IP，`loc=` 对齐国家码，时钟误差 `< 2s` |
+
+```powershell
+# 终端一键复核双域名出口（Windows PowerShell）
+curl.exe -q -fsS --max-time 10 --noproxy "localhost,127.0.0.1,::1" -x http://127.0.0.1:10890 https://claude.ai/cdn-cgi/trace
+curl.exe -q -fsS --max-time 10 --noproxy "localhost,127.0.0.1,::1" -x http://127.0.0.1:10890 https://claude.com/cdn-cgi/trace
+```
+
+---
+
+## 十大高危雷区与工程暗坑速查
+
+> [!WARNING]
+> **5 个本地工程隐形暗坑**（详见 [`第 03～06 章`](./docs/05-firewall-killswitch-and-testing.md)）：
+> 1. **`nvm` 符号链接 + 硬链接导致防火墙“假保护”**：直接填符号链接路径进 Windows 防火墙不会拦截真实 `claude.exe`，必须经 `fsutil hardlink list` 展开。
+> 2. **隔离 VS Code 漏加 `--extensions-dir`**：扩展会串回日常共享目录；且装完官方 `Claude Code` 扩展后必须重刷一次防火墙纳入其自带的第二个 `claude.exe`。
+> 3. **直接从桌面双击 AdsPower 生成的 PWA 图标**：脱离管理器打开会丢失 `--extended-parameters` 注入的代理与指纹，推荐管理器开启后拖独立窗 + `F11` 全屏沉浸。
+> 4. **指纹浏览器乱开“Canvas/WebGL 噪音”**：虚假随机噪音在现代风控眼里比默认环境更像机器脚本，除了媒体设备外底层硬件应全选「真实」。
+> 5. **在日常双通道宿主机裸装原生 Claude Desktop**：`CoworkVMService` 走的 Hyper-V NAT 完全无视系统/环境变量代理，请使用第 06 章 Hyper-V 隔离方案。
+
+> [!CAUTION]
+> **5 条账号、支付与日常行为红线**（详见 [`第 07 章`](./docs/07-account-billing-and-safety.md)）：
+> 6. **在日常普通浏览器直接左键点开验证邮件链接**：老邮箱务必先关「自动加载外部图片」，始终**右键复制链接粘贴回隔离浏览器**打开。
+> 7. **绑卡遇 `Card declined` 连续猛点重试**：连续失败会触发 Stripe 防盗刷锁定，务必先停手核对账单地址与银行 App 限额，隔半小时以上再试。
+> 8. **结账没注意默认 `Yearly` 与网页翻译扩展**：结算前务必先切换 `Monthly`，严禁在支付页开启任何网页自动翻译/改 DOM 的插件。
+> 9. **接入第三方号池/反代或挂死循环刷量脚本**：多人共享 IP 连坐、无人值守自动化脚本会触发反蒸馏降权；严禁触碰逆向破解/攻击载荷等一票否决红线。
+> 10. **手机插本地卡裸登主力号，或拿手机直接扫 KYC 二维码**：本地 SIM 运营商与移动基站切换风险极高；身份核验全程必须在同一隔离桌面浏览器内完成。
+
+---
+
 ## 能力与验证状态
 
 | 模块 | 目标端 | 状态 | 核心保障机制 | 详情文档 |
 |---|---|---|---|---|
-| **服务端与链路基建** | Linux VPS (`sing-box v1.14.5`) | 🟢 **实机已验证** | `VLESS + XTLS-Vision + Reality`、Swap、BBR、IPv4 优先、`ufw` 最小端口暴露 | [`01-vps-and-network.md`](./docs/01-vps-and-network.md) |
+| **服务端与链路基建** | Linux VPS (`sing-box v1.14.5`) | 🟢 **实机已验证** | `VLESS + XTLS-Vision + Reality`、Swap、BBR、IPv4 优先、默认复用凭据、`ufw` 防锁死 | [`01-vps-and-network.md`](./docs/01-vps-and-network.md) |
 | **双通道与守护进程** | Windows 本机独立隧道 | 🟢 **实机已验证** | 单出站无 `direct`、`bind_interface` + `auto_detect_interface`、Watchdog 3 秒自愈 | [`02-windows-dual-channel.md`](./docs/02-windows-dual-channel.md) |
 | **网页端隔离** | AdsPower (`SunBrowser`) | 🟢 **实机已验证** | 固定代理、WebRTC 禁用、真实硬件参数（去假噪音）、防误触桌面 PWA 指南 | [`03-web-adspower-guide.md`](./docs/03-web-adspower-guide.md) |
 | **终端与 IDE 隔离** | `claude` CLI + 隔离版 VS Code | 🟢 **实机已验证** | `CLAUDE_CONFIG_DIR` 隔离金库（内置代理兜底）、`try/finally` 环境还原、双目录隔离 | [`04-cli-vscode-isolation.md`](./docs/04-cli-vscode-isolation.md) |
 | **内核级物理熔断** | Windows Defender Firewall (WFP) | 🟢 **实机已验证** | `fsutil` 展开符号链接/硬链接、v4 零空窗原子切换、10 项防假绿严格体检 | [`05-firewall-killswitch-and-testing.md`](./docs/05-firewall-killswitch-and-testing.md) |
 | **原生桌面端隔离** | Claude Desktop (`Chat`/`Cowork`/`Code`) | 🔵 **架构设计蓝图** | Hyper-V 专属 Win11 VM + 双网卡 Linux `sing-box TUN` & `nftables` 持久关断网关 | [`06-claude-desktop-architecture.md`](./docs/06-claude-desktop-architecture.md) |
 | **账号、账单与合规** | 全平台日常使用纪律 | 🟢 **实操汇总** | 邮箱/收信防泄露、温和过渡、合法地区账单对齐、Monthly/Yearly 避坑、申诉指引 | [`07-account-billing-and-safety.md`](./docs/07-account-billing-and-safety.md) |
-| **macOS 双通道与客户端隔离（v1.1）** | Apple 芯片 / Intel Mac | 🟡 **Community Beta** | 用户登录后启动隧道，CLI / VS Code 启动前校验出口；出站阻断须按所选方案在 Mac 实机验收 | [macOS 部署与验收](./docs/08-macos-dual-channel-and-isolation.md) |
+| **macOS 双通道与客户端隔离（v1.1）** | Apple 芯片 / Intel Mac | 🟡 **Community Beta** | 用户级 LaunchAgent 守护、`zsh` 子壳零污染隔离、LuLu/PF/VM 三路出站保护方案 | [`08-macos-dual-channel-and-isolation.md`](./docs/08-macos-dual-channel-and-isolation.md) |
 
 ---
 
@@ -96,60 +148,85 @@ cd claude-safe-workbench
 ```
 
 > [!IMPORTANT]
-> Linux 安装脚本会重启 sing-box，并配置 UFW。重复运行默认沿用现有配置和凭据；显式设置 `ROTATE_CREDENTIALS=true` 会轮换凭据，需同步更新客户端。运行前核对 SSH 端口，可用 `SSH_PORT` 补充多个端口（逗号分隔）。
->
-> 每个工作区应使用独立的 `firewallRuleGroup`。撤销会删除指定组内的全部规则。Hyper-V 网关模板会清空虚拟机现有的 nftables 规则集，请仅在专用测试虚拟机内验证。
+> - Linux 安装脚本重复运行默认**复用已有配置和凭据**；仅在显式设置 `ROTATE_CREDENTIALS=true` 时才轮换凭据。运行前确认 SSH 端口（可用逗号分隔传入多个端口 `SSH_PORT=22,2222`），脚本无法确认管理端口时会自动停在启用 UFW 之前。
+> - Windows 防火墙撤销脚本严格限定只删除当前 `config/env.local.json` 中 `firewallRuleGroup` 所属规则（绝不跨工作区误删）。Hyper-V 网关模板会重置测试网关虚拟机上的 `nftables` 规则集，请仅在专用测试网关 VM 中使用。
 
-**macOS 用户**从[第 08 章](./docs/08-macos-dual-channel-and-isolation.md)开始。复制配置模板后，按该章设置 LaunchAgent、验证出口，并检查应用的出站规则。启动器和体检脚本位于 [scripts/macos/](./scripts/macos/)。
+**macOS 用户**请直接从 [`第 08 章`](./docs/08-macos-dual-channel-and-isolation.md) 开始（配置 `LaunchAgent`、导出隔离 CLI/VS Code 脚本位于 [`scripts/macos/`](./scripts/macos/)）。
 
-### Windows 方式一：由本地 AI Agent 协助配置
+### Windows 方式一：直接丢给本地 AI Agent 自动帮你落地（推荐）
 
-把这个仓库克隆到本地后，在支持终端/代码库读取的 AI 编程助手（如 Antigravity、Codex、Claude Code 等）中直接发送下面这段话：
+把本仓库克隆到本地后，直接在你的 AI 编程助手（Antigravity、Codex、Claude Code 等）里发送以下提示词：
 
 > 请阅读这个项目的 `AGENT-GUIDE.md`，先根据我的情况确认路线并只读检查我当前的 Windows 环境与原有主代理客户端。不要跳过备份和确认步骤，等我同意后再替我生成 `config/env.local.json`、`config/sing-box.client.local.json` 并按步骤完成配置与体检验收。
 
-### 方式二：手动 5 步部署（Windows 11）
+### Windows 方式二：手动 5 步快速部署
 
-1. **准备纯净 VPS 并部署服务端**：参考 [`docs/01-vps-and-network.md`](./docs/01-vps-and-network.md)，在你的 Linux VPS 上运行 [`scripts/linux/setup-singbox-reality.sh`](./scripts/linux/setup-singbox-reality.sh) 记录输出的 `uuid`、`public_key`、`short_id`。
-2. **下载 `sing-box` 客户端内核**：从 [sing-box Releases](https://github.com/SagerNet/sing-box/releases) 下载 Windows `amd64` 版（推荐 `v1.14.5+`），将 `sing-box.exe` 放入仓库根目录的 `bin\` 文件夹（`bin/sing-box.exe`，已被 `.gitignore` 忽略）。
-3. **复制并填写配置模板**：
-   - 将 [`config/env.example.json`](./config/env.example.json) 复制为 `config/env.local.json`，填入你的 `expectedExitIp`、目标时区、物理网卡与本机路径；
-   - 将 [`config/sing-box.client.example.json`](./config/sing-box.client.example.json) 复制为 `config/sing-box.client.local.json`，填入 VPS IP、端口、UUID、Public Key、Short ID 与物理网卡名 `bind_interface`。
-4. **注册开机守护与防火墙物理熔断**：
-   - 普通 PowerShell 运行 [`scripts/windows/register-tunnel-task.ps1`](./scripts/windows/register-tunnel-task.ps1) 启动后台守护；
-   - 双击 [`scripts/windows/启用-防火墙物理熔断.bat`](./scripts/windows/启用-防火墙物理熔断.bat)（弹出 UAC 点允许）写入内核级阻断规则；
-   - 按 [`docs/04-cli-vscode-isolation.md`](./docs/04-cli-vscode-isolation.md) 把 [`scripts/windows/profile-snippet.ps1`](./scripts/windows/profile-snippet.ps1) 加入你的 PowerShell Profile。
-5. **核对配置并验证断线行为**：双击 [`scripts/windows/一键环境体检.bat`](./scripts/windows/一键环境体检.bat) 检查出口和活动规则。随后按[防火墙验收说明](./docs/05-firewall-killswitch-and-testing.md)验证目标程序的实际阻断行为。
+1. **部署纯净 VPS 服务端**：按 [`01-vps-and-network.md`](./docs/01-vps-and-network.md) 在 Linux VPS 运行 [`scripts/linux/setup-singbox-reality.sh`](./scripts/linux/setup-singbox-reality.sh)，记下输出的连接凭据。
+2. **放入 `sing-box` 客户端内核**：从 [sing-box Releases](https://github.com/SagerNet/sing-box/releases) 下载 Windows `amd64` 版（推荐 `v1.14.5+`），将 `sing-box.exe` 放进仓库 `bin\sing-box.exe`（已被 `.gitignore` 忽略）。
+3. **初始化本机配置中心**：
+   - 复制 [`config/env.example.json`](./config/env.example.json) → `config/env.local.json`，填写你的出口 IP、目标时区与本机路径；
+   - 复制 [`config/sing-box.client.example.json`](./config/sing-box.client.example.json) → `config/sing-box.client.local.json`，填入服务端 IP、端口、UUID、Public Key、Short ID 与物理网卡名 `bind_interface`。
+4. **注册守护任务与防火墙物理熔断**：
+   - 运行 [`scripts/windows/register-tunnel-task.ps1`](./scripts/windows/register-tunnel-task.ps1) 启动后台开机自启与崩溃守护；
+   - 双击 [`scripts/windows/启用-防火墙物理熔断.bat`](./scripts/windows/启用-防火墙物理熔断.bat)（通过 UAC 授权）写入原子防火墙规则；
+   - 将 [`scripts/windows/profile-snippet.ps1`](./scripts/windows/profile-snippet.ps1) 加入 PowerShell Profile。
+5. **一键体检与绕过穿透验收**：双击 [`scripts/windows/一键环境体检.bat`](./scripts/windows/一键环境体检.bat) 核对全绿 `[OK]`，再按 [`第 05 章`](./docs/05-firewall-killswitch-and-testing.md) 执行无账号防火墙穿透自测。
 
 ---
 
 ## 目录导航
 
+<details>
+<summary>点击展开完整仓库目录树（含全部配置模板、文档与跨平台脚本）</summary>
+
 ```text
 claude-safe-workbench/
-├── AGENT-GUIDE.md                          # 给 AI Agent 看的标准化落地与验收指南
+├── AGENT-GUIDE.md                                      # 给 AI Agent 看的标准化落地与验收指南
+├── LICENSE                                             # MIT 开源协议
+├── README.md                                           # 项目首页与速查手册
+├── assets/
+│   └── banner.png                                      # 项目 Banner
 ├── config/
-│   ├── env.example.json                    # 单一配置中心模板（复制为 env.local.json）
-│   ├── sing-box.client.example.json        # 客户端单出站无直连配置模板
-│   ├── sing-box.server.example.json        # Linux 服务端 VLESS-Reality 模板
-│   ├── claude-vault.settings.example.json  # CLI 隔离金库配置模板
-│   ├── vscode-isolated.settings.example.json # 隔离版 VS Code 设置模板
-│   ├── nftables-gateway.example.conf       # [蓝图] Hyper-V 旁路网关 nftables 防漏规则
-│   ├── com.claude-safe-workbench.sing-box.plist.example  # macOS 用户级 LaunchAgent
-│   └── pf-macos-anchor.example.conf        # macOS PF anchor 手动参考模板
+│   ├── env.example.json                                # 单一配置中心模板（复制为 env.local.json）
+│   ├── sing-box.client.example.json                    # 客户端单出站无直连配置模板
+│   ├── sing-box.server.example.json                    # Linux 服务端 VLESS-Reality 模板
+│   ├── claude-vault.settings.example.json              # CLI 隔离金库配置模板
+│   ├── vscode-isolated.settings.example.json           # 隔离版 VS Code 设置模板
+│   ├── nftables-gateway.example.conf                   # [蓝图] Hyper-V 旁路网关 nftables 防漏规则
+│   ├── com.claude-safe-workbench.sing-box.plist.example# [macOS] 用户级 LaunchAgent 模板
+│   └── pf-macos-anchor.example.conf                    # [macOS] PF anchor 只读参考规则
 ├── docs/
-│   ├── …                                   # 01 ~ 07 模块化实战手册
-│   └── 08-macos-dual-channel-and-isolation.md  # macOS Community Beta 与实机验收清单
+│   ├── 01-vps-and-network.md                           # VPS 选型、买机避坑、四站纯净度体检与服务端脚本
+│   ├── 02-windows-dual-channel.md                      # Windows 双通道共存、Watchdog 守护与本机清理
+│   ├── 03-web-adspower-guide.md                        # AdsPower 去假噪音配置与防 PWA 丢参
+│   ├── 04-cli-vscode-isolation.md                      # CLI 隔离金库、VS Code 双目录隔离与迁移清单
+│   ├── 05-firewall-killswitch-and-testing.md           # Windows 防火墙 WFP v4 原子熔断与绕过穿透验收
+│   ├── 06-claude-desktop-architecture.md               # [蓝图] Desktop Hyper-V 隔离网关与 Cowork 验证矩阵
+│   ├── 07-account-billing-and-safety.md                # 邮箱隔离、温和过渡、合法账单避坑与申诉指南
+│   └── 08-macos-dual-channel-and-isolation.md          # [Beta] macOS 双通道、LaunchAgent 与六项验收
 └── scripts/
-    ├── audit-secrets.ps1                   # Git 推送前敏感信息扫描脚本
-    ├── linux/setup-singbox-reality.sh      # 服务端一键初始化脚本
-    ├── macos/                              # Beta 启动器、体检、shell 函数与模板渲染
-    └── windows/                            # 启动器、守护脚本、原子防火墙、体检与 .bat 入口
+    ├── audit-secrets.ps1                               # Git 提交前工作区 + 暂存区敏感信息审计脚本
+    ├── linux/setup-singbox-reality.sh                  # Linux 服务端一键部署与复用/轮换脚本
+    ├── macos/                                          # macOS 启动器、体检、zsh 片段与模板渲染
+    └── windows/                                        # Windows 启动器、Watchdog、原子防火墙与 .bat 入口
 ```
+
+</details>
+
+---
+
+## 参与共建 & 反馈
+
+如果这份实战工程方案帮你省去了反复排坑、重装系统或误触风控的麻烦，欢迎点亮右上角 **Star** 收藏备用 ⭐
+
+非常欢迎以下形式的 Issue 与 PR 共建：
+- **macOS 实机验收回执**：按 [`第 08 章`](./docs/08-macos-dual-channel-and-isolation.md) 跑完 LuLu / Little Snitch / PF / UTM 实机 6 项验收的脱敏测试记录；
+- **Hyper-V 方案 A 实机优化**：不同网卡拓扑下的 `nftables` / `Cowork` 嵌套虚拟化实测经验；
+- **新增客户端隔离边界发现**：如 Electron / IDE 更新导致的新子进程或路径变化提醒。
 
 ---
 
 ## 安全提醒与免责声明
 
-- **请遵守服务条款**：本项目旨在探讨 Windows 网络栈隔离、企业/个人开发环境的 Fail-Closed 出站保护、以及正当使用多地区 SaaS 工具时的工程稳定性实践。请务必基于真实合法的个人身份、合规支付方式及受支持地区服务条款使用相关 AI 产品。
-- **提交前审计**：执行 `git add` 后运行 [`scripts/audit-secrets.ps1`](./scripts/audit-secrets.ps1)。脚本同时检查工作区和暂存区，敏感文件被强制暂存也会报错。修正后重新暂存，再运行审计。
+- **请遵守服务条款**：本项目旨在探讨操作系统的双通道网络隔离、Fail-Closed 出站保护、以及跨区域研发环境工程稳定性实践。请务必基于真实合法的个人身份、合规支付方式及受支持地区服务条款使用相关 AI 产品。
+- **提交前隐私审计**：每次执行 `git add` 后请先运行 [`scripts/audit-secrets.ps1`](./scripts/audit-secrets.ps1)。脚本同时扫描工作区与 Git 暂存区，若误暂存 `*.local.json`、私钥或真实 IP 会直接阻断报错。

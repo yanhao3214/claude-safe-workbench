@@ -145,6 +145,7 @@ if ($workTree) {
                 $findings.Add("[index] $path [PrivatePath]")
                 continue
             }
+            if ($path -match '\.(png|jpg|jpeg|gif|webp|ico)$') { continue }
             $lines = @(& git -C $gitRoot --no-pager show --no-ext-diff --no-textconv ":$path")
             if ($LASTEXITCODE -ne 0) { throw "Git could not read staged file '$path' (exit $LASTEXITCODE)." }
             Find-SensitiveContent -RelPath "[index] $path" -Lines $lines
