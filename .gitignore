@@ -1,0 +1,33 @@
+# Local runtime configs & secrets (NEVER commit)
+*.local.json
+/config.json
+config/env.local.json
+config/sing-box.*.local.json
+config/*.local.*
+.env
+.env.*
+
+# Binaries & downloads
+*.exe
+*.tar.gz
+*.zip
+bin/
+
+# Runtime logs, flags & backups
+*.log
+*.flag
+backups/
+node-uri*.txt
+
+# Private keys & credentials
+*.key
+*.pem
+id_ed25519*
+id_rsa*
+.credentials.json
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

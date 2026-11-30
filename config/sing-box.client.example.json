@@ -1,0 +1,42 @@
+{
+  "log": {
+    "level": "warn",
+    "output": "./sing-box.log",
+    "timestamp": true
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 10890
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "dedicated-exit",
+      "bind_interface": "YOUR_PHYSICAL_NIC_NAME_OR_REMOVE",
+      "server": "203.0.113.10",
+      "server_port": 8443,
+      "uuid": "00000000-0000-0000-0000-000000000000",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.apple.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "REPLACE_WITH_YOUR_REALITY_PUBLIC_KEY",
+          "short_id": "0123456789abcdef"
+        }
+      }
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true
+  }
+}

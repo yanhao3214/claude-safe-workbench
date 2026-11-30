@@ -1,0 +1,47 @@
+{
+  "http.proxy": "http://127.0.0.1:10890",
+  "http.proxyStrictSSL": true,
+  "telemetry.telemetryLevel": "off",
+  "claudeCode.environmentVariables": [
+    {
+      "name": "CLAUDE_CONFIG_DIR",
+      "value": "%USERPROFILE%\\.claude-isolated"
+    },
+    {
+      "name": "HTTP_PROXY",
+      "value": "http://127.0.0.1:10890"
+    },
+    {
+      "name": "HTTPS_PROXY",
+      "value": "http://127.0.0.1:10890"
+    },
+    {
+      "name": "ALL_PROXY",
+      "value": "http://127.0.0.1:10890"
+    },
+    {
+      "name": "NO_PROXY",
+      "value": "localhost,127.0.0.1,::1"
+    },
+    {
+      "name": "TZ",
+      "value": "America/Los_Angeles"
+    },
+    {
+      "name": "DISABLE_TELEMETRY",
+      "value": "1"
+    },
+    {
+      "name": "DISABLE_ERROR_REPORTING",
+      "value": "1"
+    },
+    {
+      "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+      "value": "1"
+    },
+    {
+      "name": "DO_NOT_TRACK",
+      "value": "1"
+    }
+  ]
+}

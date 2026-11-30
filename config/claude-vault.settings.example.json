@@ -1,0 +1,13 @@
+{
+  "env": {
+    "HTTP_PROXY": "http://127.0.0.1:10890",
+    "HTTPS_PROXY": "http://127.0.0.1:10890",
+    "ALL_PROXY": "http://127.0.0.1:10890",
+    "NO_PROXY": "localhost,127.0.0.1,::1",
+    "TZ": "America/Los_Angeles",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DO_NOT_TRACK": "1"
+  }
+}
