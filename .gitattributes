@@ -1,5 +1,7 @@
 * text=auto
 *.sh text eol=lf
 *.conf text eol=lf
+*.plist.example text eol=lf
+scripts/macos/*.py text eol=lf
 *.bat text eol=crlf
 *.png binary

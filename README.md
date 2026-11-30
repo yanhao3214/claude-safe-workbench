@@ -5,6 +5,7 @@
 # Claude Safe Workbench
 
 [![OS](https://img.shields.io/badge/OS-Windows%2011%20%7C%20Linux%20VPS-0078D4?style=flat-square)](./docs/02-windows-dual-channel.md)
+[![macOS Community Beta](https://img.shields.io/badge/macOS-Community%20Beta-yellow?style=flat-square)](./docs/08-macos-dual-channel-and-isolation.md)
 [![Tunnel](https://img.shields.io/badge/Tunnel-sing--box%20VLESS--Reality-D97757?style=flat-square)](./docs/01-vps-and-network.md)
 [![Kill Switch](https://img.shields.io/badge/Kill%20Switch-Windows%20Firewall%20WFP%20v4-2EA043?style=flat-square)](./docs/05-firewall-killswitch-and-testing.md)
 [![Agent Ready](https://img.shields.io/badge/AI%20Agent-Auto--Setup%20Ready-8957E5?style=flat-square)](./AGENT-GUIDE.md)
@@ -20,6 +21,8 @@
 
 > **English Summary**  
 > Claude Safe Workbench is a Windows 11 networking template for running Claude alongside an existing system proxy. It includes a dedicated sing-box tunnel, a watchdog, separate CLI and VS Code settings, and per-application Windows Firewall rules. The Hyper-V gateway is a design blueprint. Windows scripts read machine-specific settings from `config/env.local.json`. See the [setup guide](./AGENT-GUIDE.md).
+>
+> v1.1 adds a macOS Community Beta for Apple silicon and Intel, with a per-user LaunchAgent and isolated CLI and VS Code launchers. End-to-end Mac testing is pending. [macOS guide](./docs/08-macos-dual-channel-and-isolation.md)
 
 ---
 
@@ -70,7 +73,7 @@ flowchart LR
 
 ---
 
-## 能力覆盖矩阵（实测已验证 vs 架构蓝图）
+## 能力与验证状态
 
 | 模块 | 目标端 | 状态 | 核心保障机制 | 详情文档 |
 |---|---|---|---|---|
@@ -81,6 +84,7 @@ flowchart LR
 | **内核级物理熔断** | Windows Defender Firewall (WFP) | 🟢 **实机已验证** | `fsutil` 展开符号链接/硬链接、v4 零空窗原子切换、10 项防假绿严格体检 | [`05-firewall-killswitch-and-testing.md`](./docs/05-firewall-killswitch-and-testing.md) |
 | **原生桌面端隔离** | Claude Desktop (`Chat`/`Cowork`/`Code`) | 🔵 **架构设计蓝图** | Hyper-V 专属 Win11 VM + 双网卡 Linux `sing-box TUN` & `nftables` 持久关断网关 | [`06-claude-desktop-architecture.md`](./docs/06-claude-desktop-architecture.md) |
 | **账号、账单与合规** | 全平台日常使用纪律 | 🟢 **实操汇总** | 邮箱/收信防泄露、温和过渡、合法地区账单对齐、Monthly/Yearly 避坑、申诉指引 | [`07-account-billing-and-safety.md`](./docs/07-account-billing-and-safety.md) |
+| **macOS 双通道与客户端隔离（v1.1）** | Apple 芯片 / Intel Mac | 🟡 **Community Beta** | 用户登录后启动隧道，CLI / VS Code 启动前校验出口；出站阻断须按所选方案在 Mac 实机验收 | [macOS 部署与验收](./docs/08-macos-dual-channel-and-isolation.md) |
 
 ---
 
@@ -96,7 +100,9 @@ cd claude-safe-workbench
 >
 > 每个工作区应使用独立的 `firewallRuleGroup`。撤销会删除指定组内的全部规则。Hyper-V 网关模板会清空虚拟机现有的 nftables 规则集，请仅在专用测试虚拟机内验证。
 
-### 方式一：直接让你的本地 AI Agent 自动帮你落地（推荐）
+**macOS 用户**从[第 08 章](./docs/08-macos-dual-channel-and-isolation.md)开始。复制配置模板后，按该章设置 LaunchAgent、验证出口，并检查应用的出站规则。启动器和体检脚本位于 [scripts/macos/](./scripts/macos/)。
+
+### Windows 方式一：由本地 AI Agent 协助配置
 
 把这个仓库克隆到本地后，在支持终端/代码库读取的 AI 编程助手（如 Antigravity、Codex、Claude Code 等）中直接发送下面这段话：
 
@@ -128,11 +134,16 @@ claude-safe-workbench/
 │   ├── sing-box.server.example.json        # Linux 服务端 VLESS-Reality 模板
 │   ├── claude-vault.settings.example.json  # CLI 隔离金库配置模板
 │   ├── vscode-isolated.settings.example.json # 隔离版 VS Code 设置模板
-│   └── nftables-gateway.example.conf       # [蓝图] Hyper-V 旁路网关 nftables 防漏规则
-├── docs/                                   # 01 ~ 07 模块化实战手册
+│   ├── nftables-gateway.example.conf       # [蓝图] Hyper-V 旁路网关 nftables 防漏规则
+│   ├── com.claude-safe-workbench.sing-box.plist.example  # macOS 用户级 LaunchAgent
+│   └── pf-macos-anchor.example.conf        # macOS PF anchor 手动参考模板
+├── docs/
+│   ├── …                                   # 01 ~ 07 模块化实战手册
+│   └── 08-macos-dual-channel-and-isolation.md  # macOS Community Beta 与实机验收清单
 └── scripts/
     ├── audit-secrets.ps1                   # Git 推送前敏感信息扫描脚本
     ├── linux/setup-singbox-reality.sh      # 服务端一键初始化脚本
+    ├── macos/                              # Beta 启动器、体检、shell 函数与模板渲染
     └── windows/                            # 启动器、守护脚本、原子防火墙、体检与 .bat 入口
 ```
 

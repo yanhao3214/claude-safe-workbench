@@ -64,13 +64,16 @@ function Find-SensitiveContent {
             }
         }
 
-        # 3. Check hardcoded user home paths (Windows & POSIX)
+        # 3. Check hardcoded user home paths.
         $winHomeMatches = [regex]::Matches($line, '[A-Za-z]:\\Users\\([A-Za-z0-9._-]+)')
         foreach ($m in $winHomeMatches) {
             $u = $m.Groups[1].Value
             if ($u -notin @("YourName", "YourUser", "example", "user", "USERNAME")) {
                 $findings.Add("${relPath}:${lineNo} [WinHomePath]")
             }
+        }
+        if ($line -match '/Users/[\p{L}\p{N}_.-]') {
+            $findings.Add("${relPath}:${lineNo} [MacHomePath]")
         }
 
         # 4. Check real email addresses

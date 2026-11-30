@@ -125,7 +125,7 @@ flowchart LR
 
 ---
 
-### 附：macOS / Linux 用户的极简思路提示
-> *注：本仓库核心脚本面向 Windows 11；以下仅为概念性思路提示，未提供对应脚本，使用 macOS / Linux 时请根据实际版本查阅官方文档并自行实测：*
-- **macOS**：不要混淆入站图形界面“系统防火墙”与出站阻断；按应用/整机 Fail-Closed 通常需配合 `pfctl` 出站规则或原生 Network Extension 工具实测，且需排查系统位置服务、DHCP/热点例外的边界。
+### macOS 与 Linux
+
+- **macOS**：v1.1 提供用户级隧道、CLI 与 VS Code 启动器和出站阻断参考方案。原生 Desktop 的虚拟机与网关方案仍待实机验收。见[第 08 章 macOS 双通道与隔离（🟡 Community Beta）](./08-macos-dual-channel-and-isolation.md)。
 - **Linux**：建议直接基于 `network namespace`（`ip netns`）或独立的容器/VM + `nftables` 默认 `drop` 策略隔离目标工作负载，工程上甚至比 Windows 更轻量干净。
