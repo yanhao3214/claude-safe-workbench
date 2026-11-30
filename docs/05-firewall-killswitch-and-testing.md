@@ -56,8 +56,8 @@ flowchart LR
 
 ### 2. 操作入口
 - **启用 / 更新规则**：双击 [`scripts/windows/启用-防火墙物理熔断.bat`](../scripts/windows/启用-防火墙物理熔断.bat)（弹出 UAC 点「是」），选 `[1]` 同时锁死 `claude.exe` + `SunBrowser.exe`，或选 `[2]` 仅锁死 CLI。
-- **移除规则**。先在管理员 PowerShell 中用 `Get-NetFirewallRule -Group '<本实例的 firewallRuleGroup>'` 检查整组规则。若找不到该组，回退脚本会跨组删除名称匹配 `ClaudeGuard-Block-*` 的项，此时另用 `Get-NetFirewallRule -Name 'ClaudeGuard-Block-*' | Select-Object Name, Group` 核对归属。确认涉及的规则均可删除后再运行[回退脚本](../scripts/windows/撤销-防火墙物理熔断.bat)，它打印清单后会立即删除。
-- **体检范围**：运行[一键环境体检](../scripts/windows/一键环境体检.bat)可核对已发现程序的双栈出站规则。浏览器目录缺失时，目标发现会跳过该目录。使用网页端时请单独核对当前 `SunBrowser.exe` 的实际路径是否在规则清单中。
+- **移除规则**。每个实例应在 `config/env.local.json` 的 `firewallRuleGroup` 中填写专用组名。用 `Get-NetFirewallRule -Group '<完整组名>'` 核对后，运行[回退脚本](../scripts/windows/撤销-防火墙物理熔断.bat)会删除该组的全部本地持久化规则。组为空时可重复撤销。配置丢失或规则组改名后，可从仓库根目录运行 `.\scripts\windows\rollback-firewall-killswitch.ps1 -RuleGroup '原完整组名'`。组名须为非空字面值，支持空格，禁用通配符。
+- **体检范围**。运行[一键环境体检](../scripts/windows/一键环境体检.bat)可核对双栈出站规则。选择 `All` 时，安装和体检都要求在 `adspowerKernelRoot` 中找到并解析 `SunBrowser.exe`。目录未配置、不存在或没有匹配文件时，安装会在变更规则前失败。请修正 `config/env.local.json` 中的 `adspowerKernelRoot`，或在仅需 CLI 保护时显式选择 `-Scope CliOnly`。
 
 > [!NOTE]
 > **什么时候需要重跑一次 `启用-防火墙物理熔断.bat`？**  

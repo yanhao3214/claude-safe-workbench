@@ -5,6 +5,7 @@
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "tunnel-lib.ps1")
 
 if ([string]::IsNullOrWhiteSpace($CallerUserProfile)) {
     $CallerUserProfile = $env:USERPROFILE
@@ -14,20 +15,11 @@ if ([string]::IsNullOrWhiteSpace($CallerUserProfile)) {
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "[ClaudeGuard] 正在请求 Windows 管理员权限以配置防火墙物理熔断规则..." -ForegroundColor Yellow
-    $argList = @(
-        "-NoProfile",
-        "-ExecutionPolicy", "Bypass",
-        "-File", "`"$PSCommandPath`"",
-        "-Scope", $Scope,
-        "-CallerUserProfile", "`"$CallerUserProfile`""
-    )
-    Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait
-    exit $LASTEXITCODE
+    exit (Start-ElevatedWorkbenchScript -ScriptPath $PSCommandPath -Parameters @{ Scope = $Scope; CallerUserProfile = $CallerUserProfile })
 }
 
-. (Join-Path $PSScriptRoot "tunnel-lib.ps1")
-
 $cfg = Get-WorkbenchConfig -CallerUserProfile $CallerUserProfile
+$ruleGroup = Resolve-WorkbenchFirewallGroup -RuleGroup $cfg.FirewallRuleGroup
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "  Claude Safe Workbench - Windows 防火墙物理熔断配置器" -ForegroundColor Cyan
@@ -72,8 +64,7 @@ $targets | ForEach-Object { Write-Host "  - [$($_.Tag)] $($_.Path)" -ForegroundC
 Write-Host ""
 
 # Step 2: Snapshot existing rules (DO NOT delete yet — zero unprotected window)
-$ruleGroup = $cfg.FirewallRuleGroup
-$oldRules = @(Get-NetFirewallRule -Group $ruleGroup -ErrorAction SilentlyContinue)
+$oldRules = @(Get-WorkbenchFirewallRules -RuleGroup $ruleGroup -PolicyStore PersistentStore)
 $gen = (Get-Date).ToString("yyyyMMddHHmmss")
 $newNames = New-Object System.Collections.Generic.List[string]
 
@@ -120,7 +111,7 @@ try {
     foreach ($rn in $newNames) {
         $pRule = Get-NetFirewallRule -Name $rn -PolicyStore PersistentStore -ErrorAction SilentlyContinue
         $aRule = Get-NetFirewallRule -Name $rn -PolicyStore ActiveStore -ErrorAction SilentlyContinue
-        if (-not $pRule -or -not $aRule -or "$($pRule.Enabled)" -ne "True" -or "$($aRule.Enabled)" -ne "True" -or "$($aRule.Action)" -ne "Block" -or "$($aRule.Direction)" -ne "Outbound") {
+        if (-not $pRule -or -not $aRule -or $pRule.Group -ne $ruleGroup -or $aRule.Group -ne $ruleGroup -or "$($pRule.Enabled)" -ne "True" -or "$($aRule.Enabled)" -ne "True" -or "$($aRule.Action)" -ne "Block" -or "$($aRule.Direction)" -ne "Outbound") {
             throw "新一代规则未完整生效: $rn"
         }
         $appFilter = $aRule | Get-NetFirewallApplicationFilter
@@ -135,7 +126,8 @@ try {
     Write-Host "[FAIL] 写入或核验新一代规则失败: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "[ROLLBACK] 正在仅清理本次失败的新代规则，完整保留原有旧代保护规则..." -ForegroundColor Yellow
     foreach ($rn in $newNames) {
-        Get-NetFirewallRule -Name $rn -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        Get-NetFirewallRule -Name $rn -PolicyStore PersistentStore -ErrorAction SilentlyContinue |
+            Where-Object { $_.Group -eq $ruleGroup } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
     }
     exit 1
 }
@@ -168,3 +160,4 @@ $manifestJson = [pscustomobject]@{
 Write-Host ""
 Write-Host "[SUCCESS] 原子切换完成！全部 $($newNames.Count) 条防火墙物理熔断规则已在 ActiveStore 实时生效（覆盖 $($targets.Count) 个真实路径）。" -ForegroundColor Green
 Write-Host "如需随时撤销，双击同目录下的：撤销-防火墙物理熔断.bat" -ForegroundColor Gray
+exit 0

@@ -3,7 +3,7 @@
 # Hardened with: Swap, TCP BBR, IPv4 precedence, TLS 1.3 SNI check, systemd, UFW.
 #
 # Usage (example):
-#   sudo LISTEN_PORT=8443 SNI_DOMAIN=www.apple.com TIMEZONE=America/Los_Angeles bash setup-singbox-reality.sh
+#   sudo SSH_PORT=22 LISTEN_PORT=8443 TIMEZONE=UTC bash setup-singbox-reality.sh
 
 set -euo pipefail
 
@@ -18,18 +18,53 @@ SNI_DOMAIN="${SNI_DOMAIN:-www.apple.com}"
 TIMEZONE="${TIMEZONE:-UTC}"
 SWAP_SIZE="${SWAP_SIZE:-1G}"
 
-# Auto-detect active SSH port so UFW never locks you out
-if [ -z "${SSH_PORT:-}" ]; then
-  SSH_PORT="$(sshd -T 2>/dev/null | awk '/^port / {print $2; exit}' || true)"
-fi
-if [ -z "${SSH_PORT:-}" ]; then
-  SSH_PORT="$(grep -hE '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | awk '{print $2; exit}' || true)"
-fi
-SSH_PORT="${SSH_PORT:-22}"
+die() { echo "[ERROR] $*" >&2; exit 1; }
 
-if ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || ! [[ "$LISTEN_PORT" =~ ^[0-9]+$ ]]; then
-  echo "[ERROR] Invalid SSH_PORT ($SSH_PORT) or LISTEN_PORT ($LISTEN_PORT)." >&2
-  exit 1
+normalize_port() {
+  [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )) ||
+    die "Invalid TCP port '$1' (expected 1..65535)."
+  echo "$((10#$1))"
+}
+
+SSH_PORTS=()
+add_ssh_port() {
+  local port existing
+  port=$(normalize_port "$1") || exit 1
+  for existing in "${SSH_PORTS[@]}"; do
+    [[ "$existing" != "$port" ]] || return 0
+  done
+  SSH_PORTS+=("$port")
+}
+
+sshd_config=$(sshd -T 2>/dev/null) || sshd_config=""
+while read -r key value; do
+  if [[ "$key" == port ]]; then add_ssh_port "$value"; fi
+done <<< "$sshd_config"
+if [[ -n "${SSH_CONNECTION:-}" ]]; then
+  read -r _ _ _ session_port extra <<< "$SSH_CONNECTION"
+  [[ -z "$extra" ]] || die "Malformed SSH_CONNECTION."
+  add_ssh_port "$session_port"
+fi
+if [[ -n "${SSH_PORT:-}" ]]; then
+  [[ "$SSH_PORT" =~ ^[0-9]+(,[0-9]+)*$ ]] || die "Use comma-separated port numbers for SSH_PORT."
+  IFS=, read -ra explicit_ports <<< "$SSH_PORT"
+  for port in "${explicit_ports[@]}"; do add_ssh_port "$port"; done
+fi
+(( ${#SSH_PORTS[@]} > 0 )) || die "Cannot determine an SSH port. UFW was not enabled. Set SSH_PORT explicitly."
+CONFIG_DIR=/etc/sing-box
+CONFIG=$CONFIG_DIR/config.json
+PUBLIC_KEY=$CONFIG_DIR/reality.pub
+mkdir -p "$CONFIG_DIR"
+exec 9<"$CONFIG_DIR"
+flock -n 9 || die "Another deployment is using $CONFIG_DIR."
+GENERATE=false
+if [[ ! -e "$CONFIG" || ${ROTATE_CREDENTIALS:-false} == true ]]; then
+  GENERATE=true
+  LISTEN_PORT=$(normalize_port "$LISTEN_PORT")
+  dns_name=${SNI_DOMAIN%.}
+  dns_label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+  [[ ${#dns_name} -le 253 && "$dns_name" =~ ^${dns_label}(\.${dns_label})*$ ]] ||
+    die "SNI_DOMAIN must be an ASCII DNS hostname (use Punycode for international names)."
 fi
 
 ARCH_RAW="$(uname -m)"
@@ -45,9 +80,7 @@ esac
 echo "=== 0. Target Parameters ==="
 echo "Architecture : linux-${SB_ARCH}"
 echo "sing-box     : v${SING_BOX_VERSION}"
-echo "SSH Port     : ${SSH_PORT}/tcp"
-echo "Reality Port : ${LISTEN_PORT}/tcp"
-echo "SNI Target   : ${SNI_DOMAIN}"
+echo "SSH ports    : ${SSH_PORTS[*]} (TCP)"
 echo "Timezone     : ${TIMEZONE}"
 
 echo "=== 1. Swap (${SWAP_SIZE}) ==="
@@ -80,21 +113,23 @@ if command -v timedatectl >/dev/null 2>&1; then
   timedatectl | grep -E 'Time zone|Local time' || true
 fi
 
-echo "=== 3. Dependencies & TLS 1.3 Handshake Check (${SNI_DOMAIN}) ==="
+echo "=== 3. Dependencies ==="
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq curl tar ca-certificates ufw
-fi
-
-if ! curl -sI --tlsv1.3 --max-time 8 "https://${SNI_DOMAIN}" | head -n 1; then
-  echo "[ERROR] TLS 1.3 handshake to ${SNI_DOMAIN}:443 failed. Choose a different SNI_DOMAIN." >&2
-  exit 1
+  apt-get install -y -qq curl tar ca-certificates ufw python3-cryptography
 fi
 
 echo "=== 4. Install sing-box v${SING_BOX_VERSION} ==="
 TMPD="$(mktemp -d)"
-trap 'rm -rf "$TMPD"' EXIT
+TMP_CFG=""
+TMP_PUB=""
+cleanup() {
+  rm -rf -- "$TMPD"
+  if [[ -n "$TMP_CFG" ]]; then rm -f -- "$TMP_CFG"; fi
+  if [[ -n "$TMP_PUB" ]]; then rm -f -- "$TMP_PUB"; fi
+}
+trap cleanup EXIT
 TAR_URL="https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-${SB_ARCH}.tar.gz"
 curl -fsSL "$TAR_URL" -o "$TMPD/sb.tar.gz"
 tar -xzf "$TMPD/sb.tar.gz" -C "$TMPD"
@@ -102,14 +137,14 @@ install -m 755 "$TMPD"/sing-box-*/sing-box /usr/local/bin/sing-box
 /usr/local/bin/sing-box version | head -n 1
 
 echo "=== 5. Configure sing-box VLESS + Vision + Reality ==="
-mkdir -p /etc/sing-box
-UUID="$(/usr/local/bin/sing-box generate uuid)"
-KP="$(/usr/local/bin/sing-box generate reality-keypair)"
-PRIV="$(echo "$KP" | awk '/PrivateKey:/ {print $2}')"
-PUB="$(echo "$KP" | awk '/PublicKey:/ {print $2}')"
-SHORT_ID="$(/usr/local/bin/sing-box generate rand --hex 8)"
+if [[ "$GENERATE" == true ]]; then
+  TMP_CFG=$(mktemp "$CONFIG_DIR/.config.XXXXXXXX.json")
+  UUID="$(/usr/local/bin/sing-box generate uuid)"
+  KP="$(/usr/local/bin/sing-box generate reality-keypair)"
+  PRIV="$(echo "$KP" | awk '/PrivateKey:/ {print $2}')"
+  SHORT_ID="$(/usr/local/bin/sing-box generate rand --hex 8)"
 
-cat <<EOF > /etc/sing-box/config.json
+  cat <<EOF > "$TMP_CFG"
 {
   "log": {
     "level": "warn",
@@ -152,9 +187,59 @@ cat <<EOF > /etc/sing-box/config.json
   ]
 }
 EOF
+  /usr/local/bin/sing-box check -c "$TMP_CFG"
+  candidate=$TMP_CFG
+else
+  echo "Reusing $CONFIG."
+  /usr/local/bin/sing-box check -c "$CONFIG"
+  candidate=$CONFIG
+fi
 
-chmod 600 /etc/sing-box/config.json
-/usr/local/bin/sing-box check -c /etc/sing-box/config.json
+# The original installer did not save the public key. Derive it from the
+# active X25519 private key so an absent or stale cache never requires rotation.
+client_fields=$(/usr/bin/python3 - "$candidate" <<'PY'
+import base64
+import json
+import sys
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+with open(sys.argv[1]) as f:
+    inbounds = json.load(f)["inbounds"]
+matches = [v for v in inbounds if v.get("type") == "vless"
+           and v.get("tls", {}).get("reality", {}).get("enabled")]
+if len(matches) != 1:
+    sys.exit("Expected one VLESS Reality inbound for the client connection summary.")
+inbound = matches[0]
+tls = inbound["tls"]
+reality = tls["reality"]
+private = base64.urlsafe_b64decode(reality["private_key"] + "===")
+public = X25519PrivateKey.from_private_bytes(private).public_key().public_bytes(
+    serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+user = inbound["users"][0]
+fields = [inbound["listen_port"], tls["server_name"], user["uuid"], user.get("flow", ""),
+          base64.urlsafe_b64encode(public).decode().rstrip("="), reality["short_id"][0]]
+for value in fields:
+    if "\n" in str(value) or "\r" in str(value):
+        sys.exit("Invalid newline in client connection fields.")
+    print(value)
+PY
+)
+mapfile -t fields <<< "$client_fields"
+LISTEN_PORT=$(normalize_port "${fields[0]}")
+SNI_DOMAIN=${fields[1]}
+UUID=${fields[2]}
+FLOW=${fields[3]}
+PUB=${fields[4]}
+SHORT_ID=${fields[5]:-}
+
+if ! curl -sSI --tlsv1.3 --max-time 8 "https://${SNI_DOMAIN}" -o /dev/null; then
+  die "TLS 1.3 check to ${SNI_DOMAIN}:443 failed."
+fi
+if [[ ! -f "$PUBLIC_KEY" || "$(<"$PUBLIC_KEY")" != "$PUB" ]]; then
+  TMP_PUB=$(mktemp "$CONFIG_DIR/.reality.pub.XXXXXXXX")
+  printf '%s\n' "$PUB" > "$TMP_PUB"
+fi
 
 cat <<'EOF' > /etc/systemd/system/sing-box.service
 [Unit]
@@ -174,17 +259,46 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now sing-box
-sleep 1
-systemctl is-active sing-box
-ss -tlnp | grep ":${LISTEN_PORT}" || true
+backup=""
+if [[ "$GENERATE" == true ]]; then
+  if [[ -e "$CONFIG" ]]; then
+    backup=$(mktemp "$CONFIG_DIR/config.json.bak.XXXXXXXX")
+    install -m 600 "$CONFIG" "$backup"
+    echo "Previous configuration backed up to $backup."
+  fi
+  chmod 600 "$TMP_CFG"
+  mv -fT -- "$TMP_CFG" "$CONFIG"
+fi
+
+activate_service() {
+  systemctl enable sing-box && systemctl restart sing-box &&
+    sleep 1 && systemctl is-active --quiet sing-box
+}
+if ! activate_service; then
+  if [[ -n "$backup" ]]; then
+    install -m 600 "$backup" "$TMP_CFG"
+    mv -fT -- "$TMP_CFG" "$CONFIG"
+    systemctl restart sing-box || echo "[ERROR] Service recovery failed. Inspect journalctl -u sing-box." >&2
+    echo "[ERROR] Restored the previous configuration from $backup." >&2
+  elif [[ "$GENERATE" == true ]]; then
+    systemctl stop sing-box || echo "[ERROR] Failed to stop sing-box." >&2
+    rm -f -- "$CONFIG"
+  fi
+  die "Service activation failed. Inspect journalctl -u sing-box."
+fi
+if [[ -n "$TMP_PUB" ]]; then
+  mv -fT -- "$TMP_PUB" "$PUBLIC_KEY"
+else
+  chmod 600 "$PUBLIC_KEY"
+fi
+PUB=$(<"$PUBLIC_KEY")
 
 echo "=== 6. Configure UFW Firewall ==="
 if command -v ufw >/dev/null 2>&1; then
+  for port in "${SSH_PORTS[@]}"; do ufw allow "${port}/tcp" comment 'SSH'; done
+  ufw allow "${LISTEN_PORT}/tcp" comment 'VLESS Reality'
   ufw default deny incoming
   ufw default allow outgoing
-  ufw allow "${SSH_PORT}/tcp" comment 'SSH'
-  ufw allow "${LISTEN_PORT}/tcp" comment 'VLESS Reality'
   ufw --force enable
   ufw status verbose
 fi
@@ -198,7 +312,7 @@ echo "================================================================"
 echo "server       : ${SERVER_IPV4}"
 echo "server_port  : ${LISTEN_PORT}"
 echo "uuid         : ${UUID}"
-echo "flow         : xtls-rprx-vision"
+echo "flow         : ${FLOW}"
 echo "server_name  : ${SNI_DOMAIN}"
 echo "public_key   : ${PUB}"
 echo "short_id     : ${SHORT_ID}"

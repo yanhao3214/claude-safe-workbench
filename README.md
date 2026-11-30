@@ -92,9 +92,9 @@ cd claude-safe-workbench
 ```
 
 > [!IMPORTANT]
-> Linux 安装脚本会改写 sing-box 配置与防火墙策略，适用于首次部署的专用 VPS。重复运行会重新生成客户端凭据。运行前请核实当前 SSH 监听端口、显式传入 `SSH_PORT`，并确认可通过服务商控制台恢复访问。
+> Linux 安装脚本会重启 sing-box，并配置 UFW。重复运行默认沿用现有配置和凭据；显式设置 `ROTATE_CREDENTIALS=true` 会轮换凭据，需同步更新客户端。运行前核对 SSH 端口，可用 `SSH_PORT` 补充多个端口（逗号分隔）。
 >
-> Windows 防火墙回退脚本在找不到配置的规则组时，会按名称前缀匹配全机规则并立即删除。使用多个工作区时，请在运行前独立核对规则归属。Hyper-V 网关模板会清空虚拟机现有的 nftables 规则集，请仅在专用测试虚拟机内验证。
+> 每个工作区应使用独立的 `firewallRuleGroup`。撤销会删除指定组内的全部规则。Hyper-V 网关模板会清空虚拟机现有的 nftables 规则集，请仅在专用测试虚拟机内验证。
 
 ### 方式一：直接让你的本地 AI Agent 自动帮你落地（推荐）
 
@@ -141,4 +141,4 @@ claude-safe-workbench/
 ## 安全提醒与免责声明
 
 - **请遵守服务条款**：本项目旨在探讨 Windows 网络栈隔离、企业/个人开发环境的 Fail-Closed 出站保护、以及正当使用多地区 SaaS 工具时的工程稳定性实践。请务必基于真实合法的个人身份、合规支付方式及受支持地区服务条款使用相关 AI 产品。
-- **永不提交敏感文件**：切勿将 `config/*.local.json`、`*.log`、`sing-box.exe` 或服务器私钥提交到公开仓库；向社区分享配置或提问前，务必先运行 [`scripts/audit-secrets.ps1`](./scripts/audit-secrets.ps1) 扫描一遍。
+- **提交前审计**：执行 `git add` 后运行 [`scripts/audit-secrets.ps1`](./scripts/audit-secrets.ps1)。脚本同时检查工作区和暂存区，敏感文件被强制暂存也会报错。修正后重新暂存，再运行审计。

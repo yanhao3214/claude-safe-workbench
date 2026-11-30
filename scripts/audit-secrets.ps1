@@ -39,33 +39,20 @@ function Test-AllowedIp {
     return $false
 }
 
-$skipDirsRegex = '\\(\.git|backups|bin)(\\|$)'
-$skipFilesRegex = '(\.png|\.jpg|\.jpeg|\.exe|\.tar\.gz|\.zip|\.log|\.flag|\.local\.json)$'
-
-$allFiles = Get-ChildItem $repoRoot -Recurse -File -Force | Where-Object {
-    $rel = $_.FullName.Substring($repoRoot.Length)
-    $rel -notmatch $skipDirsRegex -and
-    $_.FullName -ne $PSCommandPath -and
-    $_.Name -notmatch $skipFilesRegex
-}
-
-foreach ($f in $allFiles) {
-    $relPath = $f.FullName.Substring($repoRoot.Length + 1)
-    $lines = Get-Content $f.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
-    if (-not $lines) { continue }
-
+function Find-SensitiveContent {
+    param([string]$RelPath, [string[]]$Lines)
     $lineNo = 0
     foreach ($line in $lines) {
         $lineNo++
 
-        # 1. Check non-placeholder public IPv4 (skip version strings like v1.14.5 or 1.2.3.4 in semver-like contexts)
+        # 1. Check non-placeholder public IPv4.
         $ipMatches = [regex]::Matches($line, '(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?![\d.])')
         foreach ($m in $ipMatches) {
             $ip = $m.Groups[1].Value
             # Skip known Chromium/software 4-part version strings near Chrome/Edge/Version
             if ($line -match '(Chrome|SunBrowser|Edge|version|v\d+\.)' -and $ip -match '^\d{2,3}\.0\.\d{3,4}\.\d+') { continue }
             if (-not (Test-AllowedIp $ip)) {
-                $findings.Add("${relPath}:${lineNo} [PublicIP] $ip")
+                $findings.Add("${relPath}:${lineNo} [PublicIP]")
             }
         }
 
@@ -73,7 +60,7 @@ foreach ($f in $allFiles) {
         $uuidMatches = [regex]::Matches($line, '\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b')
         foreach ($m in $uuidMatches) {
             if ($m.Value -ne "00000000-0000-0000-0000-000000000000") {
-                $findings.Add("${relPath}:${lineNo} [UUID] $($m.Value)")
+                $findings.Add("${relPath}:${lineNo} [UUID]")
             }
         }
 
@@ -82,7 +69,7 @@ foreach ($f in $allFiles) {
         foreach ($m in $winHomeMatches) {
             $u = $m.Groups[1].Value
             if ($u -notin @("YourName", "YourUser", "example", "user", "USERNAME")) {
-                $findings.Add("${relPath}:${lineNo} [WinHomePath] $($m.Value)")
+                $findings.Add("${relPath}:${lineNo} [WinHomePath]")
             }
         }
 
@@ -91,21 +78,76 @@ foreach ($f in $allFiles) {
         foreach ($m in $emailMatches) {
             $em = $m.Value.ToLowerInvariant()
             if ($em -notmatch '@example\.(com|org|net)$' -and $em -notmatch 'users\.noreply\.github\.com$') {
-                $findings.Add("${relPath}:${lineNo} [Email] $($m.Value)")
+                $findings.Add("${relPath}:${lineNo} [Email]")
             }
         }
 
         # 5. Check private keys
-        if ($line -match 'BEGIN (OPENSSH|RSA|EC|PRIVATE) KEY') {
+        if ($line -match '-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----') {
             $findings.Add("${relPath}:${lineNo} [PrivateKeyHeader]")
         }
 
         # 6. Check extra custom blocklist terms
         foreach ($term in $ExtraTerms) {
             if (-not [string]::IsNullOrWhiteSpace($term) -and $line.IndexOf($term, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                $findings.Add("${relPath}:${lineNo} [CustomTerm:$term]")
+                $findings.Add("${relPath}:${lineNo} [CustomTerm]")
             }
         }
+    }
+}
+
+function Test-PrivateStagedPath {
+    param([string]$Path)
+    $name = [System.IO.Path]::GetFileName($Path)
+    return (
+        $name -match '\.(local\.json|key|pem|log|flag)$' -or
+        $name -match '^(sing-box\.exe|\.credentials\.json|\.env(\..*)?|id_(ed25519|rsa).*|node-uri.*\.txt)$' -or
+        $Path -match '(^|/)(bin|backups)/' -or
+        $Path -match '^config/[^/]*\.local\.[^/]*$' -or
+        $Path -eq 'config.json'
+    )
+}
+
+$skipDirsRegex = '[/\\](\.git|backups|bin)([/\\]|$)'
+$skipFilesRegex = '(\.png|\.jpg|\.jpeg|\.exe|\.tar\.gz|\.zip|\.log|\.flag|\.local\.json)$'
+$allFiles = @(Get-ChildItem $repoRoot -Recurse -File -Force | Where-Object {
+    $rel = $_.FullName.Substring($repoRoot.Length)
+    $rel -notmatch $skipDirsRegex -and
+    $_.FullName -ne $PSCommandPath -and
+    $_.Name -notmatch $skipFilesRegex
+})
+foreach ($f in $allFiles) {
+    $path = $f.FullName.Substring($repoRoot.Length + 1)
+    $lines = Get-Content -LiteralPath $f.FullName -Encoding UTF8
+    Find-SensitiveContent -RelPath "[workspace] $path" -Lines $lines
+}
+
+# A worktree can have a .git directory or a .git file.
+$workTree = Get-Item -LiteralPath $repoRoot
+while ($workTree -and -not (Test-Path -LiteralPath (Join-Path $workTree.FullName '.git'))) {
+    $workTree = $workTree.Parent
+}
+$stagedCount = 0
+if ($workTree) {
+    # Git writes UTF-8. Windows PowerShell decodes native stdout using the console encoding.
+    $savedEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $gitRoot = $workTree.FullName
+        $records = @(& git -C $gitRoot diff --cached --name-only --no-relative --diff-filter=d -z --) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "Git could not enumerate staged changes (exit $LASTEXITCODE)." }
+        foreach ($path in $records.Split([char[]]@([char]0), [System.StringSplitOptions]::RemoveEmptyEntries)) {
+            $stagedCount++
+            if (Test-PrivateStagedPath $path) {
+                $findings.Add("[index] $path [PrivatePath]")
+                continue
+            }
+            $lines = @(& git -C $gitRoot --no-pager show --no-ext-diff --no-textconv ":$path")
+            if ($LASTEXITCODE -ne 0) { throw "Git could not read staged file '$path' (exit $LASTEXITCODE)." }
+            Find-SensitiveContent -RelPath "[index] $path" -Lines $lines
+        }
+    } finally {
+        [Console]::OutputEncoding = $savedEncoding
     }
 }
 
@@ -115,7 +157,7 @@ if (-not $AllowLocalArtifacts) {
         $_.Name -match '(\.local\.json|\.log|\.flag|\.key|\.pem)$' -or $_.Name -eq 'sing-box.exe'
     })
     if ($localHits.Count -gt 0) {
-        Write-Host "[INFO] 检测到本地运行时文件（已被 .gitignore 忽略，提交前可用 git status 再次确认）：" -ForegroundColor Yellow
+        Write-Host "[INFO] 检测到本地运行时文件，可用 git status 检查跟踪状态：" -ForegroundColor Yellow
         $localHits | ForEach-Object { Write-Host "       - $($_.FullName)" -ForegroundColor Yellow }
     }
 }
@@ -126,5 +168,5 @@ if ($findings.Count -gt 0) {
     exit 1
 }
 
-Write-Host "[OK] 脱敏审计通过！扫描 $($allFiles.Count) 个仓库文件，0 敏感信息泄露。" -ForegroundColor Green
+Write-Host "[OK] 已扫描 $($allFiles.Count) 个工作区文件，检查 $stagedCount 个暂存路径，未命中审计规则。" -ForegroundColor Green
 exit 0

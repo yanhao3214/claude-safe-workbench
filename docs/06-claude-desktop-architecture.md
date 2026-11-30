@@ -75,7 +75,7 @@ flowchart LR
 2. **Linux 网关 VM 必须用 `nftables` 建立独立于 `sing-box` 生命周期的关断规则**
    - 参考本仓库提供的蓝图配置 [`config/nftables-gateway.example.conf`](../config/nftables-gateway.example.conf)：
      - `forward` 链默认策略为 **`drop`**；
-     - **只允许** `LAN_IF -> TUN_IF` 的 IPv4 转发，**显式丢弃所有 `LAN_IF -> WAN_IF` 的直连包和所有未承载的 IPv6 包**；
+     - 先丢弃 IPv6 转发和 `LAN_IF -> WAN_IF` 报文，再检查连接状态。IPv4 新连接只能由客机子网转入 `TUN_IF`，已建立或相关连接也限于 `LAN_IF` 与 `TUN_IF` 之间；
      - `output` 链限定网关自身 WAN 口只准连你的 `VPS_IP:8443`（以及必要的 DHCP）。
    - **为什么必须写 `nftables` 而不是只靠 `sing-box TUN`？** 一旦 `sing-box` 崩溃退出导致 `tun0` 消失，没有持久 `nftables` 兜底的 Linux 路由器会退回到常规内核路由把数据包直接从 `eth0` 转出去；有了这套 `nftables`，`sing-box` 停掉的瞬间 Work VM 直接物理断网！
 3. **External Switch 的宿主机网卡影响提示**
@@ -119,7 +119,7 @@ flowchart LR
 
 1. **基线连通性**：Work VM 内 `claude.ai/cdn-cgi/trace` 与 `claude.com/cdn-cgi/trace` 均返回预期 VPS IP，无 IPv6 泄露，DNS 解析器符合预期（无宿主机本地宽带 DNS）。
 2. **宿主机主代理扰动**：宿主机主代理切换国家节点、开关 TUN、或退出主代理，Work VM 内连续请求出口 IP 纹丝不动。
-3. **网关 `sing-box` 停服 Fail-Closed**：在 Linux 网关 VM 执行 `systemctl stop sing-box`，Work VM 内立即发起新请求必须全部超时/失败，并在网关 `nftables` 抓包/计数器确认未放行任何包到 WAN 口。
+3. **传输中停服，验证新旧连接**。在网关 WAN 网卡开始抓包。从 Work VM 向自有测试端点发起持续的大文件传输，确认已有数据往返，再在网关 VM 执行 `systemctl stop sing-box`。保持抓包，让原连接继续发送或重传，并从 Work VM 再发起新连接。测试端点应与隧道 VPS 使用不同的 IP，以便在 WAN 抓包中按测试端点的地址识别直连流量，即使地址经过 NAT 也能识别。通过条件为原传输中断、新连接失败、从停服前到重传结束的 WAN 抓包中**直达测试端点的客机报文为 0**。同时核对 LAN 侧确实发出了探测报文，并确认 WAN 抓包正常且无丢包。
 4. **冷重启竞态**：同时重启宿主机与两台 VM，在网关 `sing-box` 就绪前 Work VM 发起的探测请求必须失败（被 `nftables` 阻断），就绪后自动恢复预期出口。
 5. **内层 `Cowork` 验收（如启用）**：执行一个真实带联网的 `Cowork` 演示任务，验证出口符合预期，停掉网关 `sing-box` 后内层任务同样立刻断连不泄密。
 

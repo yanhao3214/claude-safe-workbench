@@ -51,8 +51,8 @@
 | `claudeVaultDir` | CLI 专属隔离配置金库目录（如 `%USERPROFILE%\.claude-isolated`） | **严禁**填成默认的 `%USERPROFILE%\.claude` |
 | `vscodeDataDir` | 隔离版 VS Code 独立数据目录（扩展会自动放在其下 `extensions\`） | 与日常 VS Code 的 `%APPDATA%\Code` 物理隔开 |
 | `vscodeExePath` | 本机 `code.cmd` 路径 | 运行 `(Get-Command code.cmd).Source` 自动探测 |
-| `adspowerKernelRoot` | AdsPower 内核根目录（默认 `%APPDATA%\adspower_global\cwd_global`） | 若不使用 AdsPower 可留空 `""` |
-| `scheduledTaskName` / `firewallRuleGroup` | 计划任务名与防火墙规则组名 | 保持默认即可，方便幂等更新与回退 |
+| `adspowerKernelRoot` | AdsPower 内核根目录（默认 `%APPDATA%\adspower_global\cwd_global`） | 全量模式要求在此目录下找到 `SunBrowser.exe`。仅保护 CLI 时可留空，安装规则时选 `-Scope CliOnly` |
+| `scheduledTaskName` / `firewallRuleGroup` | 计划任务名与防火墙规则组名 | 多工作区部署时分别命名。每个工作区独占自己的防火墙规则组，撤销的范围是整个组 |
 | `blockedParentProcessRegex` / `blockedParentEnvPrefix` | 可选：需禁止在内部运行 `claude` 的第三方宿主进程名正则或环境变量前缀 | 若用户电脑装有会污染默认 `~/.claude` 的第三方工具再按需填写 |
 
 ### 2. 复制 [`config/sing-box.client.example.json`](./config/sing-box.client.example.json) → `config/sing-box.client.local.json`
@@ -68,7 +68,7 @@
 ## 四、标准落地执行顺序
 
 1. **检查或清理旧残留**：核对 `%USERPROFILE%\.claude` 与 `%USERPROFILE%\.claude.json`，如有未知旧凭证/旧网关覆盖（如第三方中转 `ANTHROPIC_BASE_URL` / `apiKeyHelper`），列出“保留 / 清理 / 备份路径”清单让用户确认后再处理。
-2. **服务端部署（如需新建 VPS）**：引导用户在 Linux VPS 上执行 [`scripts/linux/setup-singbox-reality.sh`](./scripts/linux/setup-singbox-reality.sh)（务必先确认 `SSH_PORT` 防止 UFW 锁死 SSH）。
+2. **服务端部署**。先核对 SSH 管理端口。部署脚本合并 `sshd -T`、`SSH_CONNECTION` 的服务端端口和显式 `SSH_PORT` 列表（逗号分隔）。探测结果为空时应填写实际端口再运行。默认复用已有服务端配置；轮换凭据时显式设定 `ROTATE_CREDENTIALS=true`，待新配置校验、备份替换和服务重启成功后，再分发新的客户端参数。[服务端部署说明](./docs/01-vps-and-network.md)
 3. **本机配置初始化**：
    - 下载对应版本的 `sing-box.exe` 到 `bin/sing-box.exe`；
    - 生成 `config/env.local.json` 和 `config/sing-box.client.local.json`；
@@ -78,8 +78,10 @@
    - 将 [`scripts/windows/profile-snippet.ps1`](./scripts/windows/profile-snippet.ps1) 替换好 `REPO_ROOT_PATH` 后写入 PowerShell 7 与 Windows PowerShell 5.1 的 `$PROFILE`。
 5. **配置 Windows 防火墙内核级熔断（需管理员 UAC）**：
    - 提醒用户以管理员权限运行 [`scripts/windows/启用-防火墙物理熔断.bat`](./scripts/windows/启用-防火墙物理熔断.bat)（或从管理员终端执行 `install-firewall-killswitch.ps1 -Scope All`）；
-   - 若后续用户新装了 VS Code `Claude Code` 扩展、升级了 AdsPower 内核或切换了 `nvm` Node 版本，提示用户重新运行一次该脚本进行零空窗原子刷新。
+   - 新装扩展、升级浏览器内核或切换 Node 版本后，重新核对目标路径并刷新规则。全量模式找不到 `SunBrowser.exe` 会在变更规则前退出；需要网页端时修正 `adspowerKernelRoot` 后重试。有意将保护范围缩为 CLI 时选择 `-Scope CliOnly`。
+   - 撤销时，脚本读取 `config/env.local.json` 的 `firewallRuleGroup`，也可用 `-RuleGroup` 显式指定完整组名。配置缺失且未指定组名时会报错；已确认的组为空时，重复撤销可正常结束。
 6. **无账号安全验收**：
    - 运行 [`scripts/windows/check-env.ps1`](./scripts/windows/check-env.ps1)（确认在 Windows PowerShell 5.1 与 PowerShell 7 下均返回退出码 `0`）；
    - 在无真实凭据的测试虚拟机中，先验证同一 `claude.exe` 无代理访问自有端点可达，再安装规则复测，并核对本机 5157 事件的程序路径、目标和过滤器来源。只有静态体检或缺少受控端点时，按实际证据报告验证范围。参见[第 05 章的阻断验收步骤](./docs/05-firewall-killswitch-and-testing.md)。
-7. **交付用户操作回执**：向用户交代日常使用的固定入口（[`一键环境体检.bat`](./scripts/windows/一键环境体检.bat)、[`启动-Claude-Code终端.bat`](./scripts/windows/启动-Claude-Code终端.bat)、[`启动-VSCode-Claude安全版.bat`](./scripts/windows/启动-VSCode-Claude安全版.bat)、[`撤销-防火墙物理熔断.bat`](./scripts/windows/撤销-防火墙物理熔断.bat)），以及推送前运行 [`scripts/audit-secrets.ps1`](./scripts/audit-secrets.ps1) 的习惯。
+   - 验收 Hyper-V 网关时，在持续传输期间停止网关隧道，并在 WAN 口抓包。既有连接的重传和新连接都应被拦截；记录抓包结果。[网关验收矩阵](./docs/06-claude-desktop-architecture.md)
+7. **交付操作回执**。交代日常使用的[环境体检](./scripts/windows/一键环境体检.bat)、[CLI 启动](./scripts/windows/启动-Claude-Code终端.bat)、[VS Code 启动](./scripts/windows/启动-VSCode-Claude安全版.bat)和[规则撤销](./scripts/windows/撤销-防火墙物理熔断.bat)入口。提交文件时，在 `git add` 后运行[隐私审计](./scripts/audit-secrets.ps1)。如果暂存内容命中，修正并重新暂存，或撤下该文件，再执行审计。

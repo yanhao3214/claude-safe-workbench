@@ -80,7 +80,7 @@ function Get-WorkbenchConfig {
         VSCodeExePath             = $vscodeExe
         AdsPowerKernelRoot        = $adspowerRoot
         ScheduledTaskName         = if ($cfg.scheduledTaskName) { "$($cfg.scheduledTaskName)" } else { "ClaudeSafeTunnel" }
-        FirewallRuleGroup         = if ($cfg.firewallRuleGroup) { "$($cfg.firewallRuleGroup)" } else { "ClaudeSafeWorkbenchKillSwitch" }
+        FirewallRuleGroup         = $cfg.firewallRuleGroup
         BlockedParentProcessRegex = "$($cfg.blockedParentProcessRegex)"
         BlockedParentEnvPrefix    = "$($cfg.blockedParentEnvPrefix)"
     }
@@ -88,6 +88,52 @@ function Get-WorkbenchConfig {
 
 $script:ExpectedIPv4NonLoopback = @("0.0.0.0-126.255.255.255", "128.0.0.0-255.255.255.255")
 $script:ExpectedIPv6NonLoopback = @("::/128", "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+
+function Resolve-WorkbenchFirewallGroup {
+    param($RuleGroup)
+
+    if (-not $PSBoundParameters.ContainsKey("RuleGroup")) {
+        try {
+            $localConfig = Get-Content -LiteralPath $script:EnvConfigPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            throw "无法读取规则组配置 '$script:EnvConfigPath'。撤销时可用 -RuleGroup 显式指定本实例组名。$($_.Exception.Message)"
+        }
+        $RuleGroup = $localConfig.firewallRuleGroup
+    }
+    if ($RuleGroup -isnot [string] -or [string]::IsNullOrWhiteSpace($RuleGroup) -or $RuleGroup.IndexOfAny([char[]]"*?[]") -ge 0) {
+        throw "请在 firewallRuleGroup 中填写本实例完整组名，或在撤销时用 -RuleGroup 指定。组名须为非空字符串，且不能含通配符 * ? [ ]。"
+    }
+    return $RuleGroup
+}
+
+function Get-WorkbenchFirewallRules {
+    param([string]$RuleGroup, [string]$PolicyStore)
+
+    try {
+        Get-NetFirewallRule -Group $RuleGroup -PolicyStore $PolicyStore -ErrorAction Stop |
+            Where-Object { [string]::Equals($_.Group, $RuleGroup, [System.StringComparison]::OrdinalIgnoreCase) }
+    } catch {
+        # NetSecurity reports an empty group as a cmdletization query miss.
+        if ($_.FullyQualifiedErrorId -notlike "CmdletizationQuery_NotFound*") { throw }
+    }
+}
+
+function Start-ElevatedWorkbenchScript {
+    param([string]$ScriptPath, [hashtable]$Parameters)
+
+    # Serialize each value as a PowerShell string literal, including paths and groups containing quotes.
+    $codeGen = [System.Management.Automation.Language.CodeGeneration]
+    $command = '$ErrorActionPreference = "Stop"' + "`n& '" + $codeGen::EscapeSingleQuotedStringContent($ScriptPath) + "'"
+    foreach ($key in $Parameters.Keys) {
+        $value = $codeGen::EscapeSingleQuotedStringContent($Parameters[$key])
+        $command += " -$key '$value'"
+    }
+    $command += "`nexit `$LASTEXITCODE"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $process = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -Verb RunAs -Wait -PassThru
+    return $process.ExitCode
+}
 
 function Get-TrustedCurlPath {
     $sysCurl = Join-Path $env:SystemRoot "System32\curl.exe"
@@ -340,11 +386,14 @@ function Get-ExpectedFirewallTargets {
         $fromCmd = Join-Path $cmdDir "node_modules\@anthropic-ai\claude-code\bin\claude.exe"
         if (Test-Path $fromCmd) { $cliCandidates.Add($fromCmd) }
     }
-    $npmPrefix = (& npm prefix -g 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $npmPrefix) {
-        $fromNpm = Join-Path ($npmPrefix.Trim()) "node_modules\@anthropic-ai\claude-code\bin\claude.exe"
-        if ((Test-Path $fromNpm) -and ($cliCandidates -notcontains $fromNpm)) {
-            $cliCandidates.Add($fromNpm)
+    $npm = Get-Command npm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($npm) {
+        $npmPrefix = & $npm.Source prefix -g 2>$null
+        if ($LASTEXITCODE -eq 0 -and $npmPrefix) {
+            $fromNpm = Join-Path ($npmPrefix.Trim()) "node_modules\@anthropic-ai\claude-code\bin\claude.exe"
+            if ((Test-Path $fromNpm) -and ($cliCandidates -notcontains $fromNpm)) {
+                $cliCandidates.Add($fromNpm)
+            }
         }
     }
     foreach ($c in $cliCandidates) {
@@ -362,14 +411,20 @@ function Get-ExpectedFirewallTargets {
     }
 
     # 3. Resolve AdsPower SunBrowser kernels (when enabled)
-    if ($IncludeSunBrowser -and -not [string]::IsNullOrWhiteSpace($Cfg.AdsPowerKernelRoot)) {
-        if (Test-Path $Cfg.AdsPowerKernelRoot) {
-            $sunBins = Get-ChildItem $Cfg.AdsPowerKernelRoot -Filter "SunBrowser.exe" -Recurse -ErrorAction SilentlyContinue
-            foreach ($sb in $sunBins) {
-                $verFolder = Split-Path (Split-Path $sb.FullName -Parent) -Leaf
-                $safeTag = "SunBrowser-" + ($verFolder -replace '[^a-zA-Z0-9_-]', '_')
-                & $addResolved $safeTag $sb.FullName
-            }
+    if ($IncludeSunBrowser) {
+        $root = $Cfg.AdsPowerKernelRoot
+        $sunBins = @()
+        if (-not [string]::IsNullOrWhiteSpace($root) -and (Test-Path -LiteralPath $root -PathType Container)) {
+            $scanErrorAction = if ($Strict) { "Stop" } else { "SilentlyContinue" }
+            $sunBins = @(Get-ChildItem -LiteralPath $root -Filter "SunBrowser.exe" -File -Recurse -ErrorAction $scanErrorAction)
+        }
+        if ($Strict -and $sunBins.Count -eq 0) {
+            throw "在浏览器内核目录 '$root' 未找到 SunBrowser.exe。请修正 config/env.local.json 中 adspowerKernelRoot 或改用 -Scope CliOnly。"
+        }
+        foreach ($sb in $sunBins) {
+            $verFolder = Split-Path (Split-Path $sb.FullName -Parent) -Leaf
+            $safeTag = "SunBrowser-" + ($verFolder -replace '[^a-zA-Z0-9_-]', '_')
+            & $addResolved $safeTag $sb.FullName
         }
     }
 
@@ -392,6 +447,7 @@ function Test-FirewallProtection {
     }
 
     try {
+        $ruleGroup = Resolve-WorkbenchFirewallGroup -RuleGroup $Cfg.FirewallRuleGroup
         $targets = Get-ExpectedFirewallTargets -Cfg $Cfg -IncludeSunBrowser:$IncludeSunBrowser -Strict
     } catch {
         $issues.Add("目标路径解析异常: $($_.Exception.Message)")
@@ -403,7 +459,7 @@ function Test-FirewallProtection {
         return [pscustomobject]@{ Passed = $false; TargetCount = 0; ActiveRuleCount = 0; Targets = @(); Issues = $issues.ToArray() }
     }
 
-    $activeRules = @(Get-NetFirewallRule -Group $Cfg.FirewallRuleGroup -PolicyStore $PolicyStore -ErrorAction SilentlyContinue |
+    $activeRules = @(Get-WorkbenchFirewallRules -RuleGroup $ruleGroup -PolicyStore $PolicyStore |
         Where-Object { "$($_.Enabled)" -eq "True" -and "$($_.Action)" -eq "Block" -and "$($_.Direction)" -eq "Outbound" })
 
     $ruleDetails = foreach ($r in $activeRules) {

@@ -41,26 +41,26 @@
 
 ## 三、Linux VPS 一键安全初始化与部署
 
-本项目提供了全参数化、已在 Ubuntu / Debian + `sing-box v1.14.5` 实机验证过的自动化部署脚本：[`scripts/linux/setup-singbox-reality.sh`](../scripts/linux/setup-singbox-reality.sh)。
+部署脚本适用于使用 systemd 和 APT 的专用 Ubuntu / Debian VPS，默认安装 `sing-box v1.14.5`。它会修改系统网络参数、服务和 UFW 策略。[`setup-singbox-reality.sh`](../scripts/linux/setup-singbox-reality.sh)
 
 ### 脚本会为你自动完成哪些加固？
 1. **自动创建 1GB Swap**：防止 512MB 小内存 VPS 在系统更新或高并发连接时 OOM 崩溃；
 2. **开启 TCP BBR + `fq` 队列**：显著改善跨洋长连接的吞吐与抗抖动能力；
 3. **配置 `/etc/gai.conf` IPv4 优先**：避免 VPS 出站优先走未优化的 IPv6 导致访问异常或地区库误判；
 4. **对齐服务端系统时区**：按你指定的 `TIMEZONE`（如 `America/Los_Angeles`）校准本地时间；
-5. **自动下载 `sing-box` 并生成高强度凭据**：自动生成随机 `UUID`、`Reality` 公私钥对与 8 字节 `short_id`，并运行 `sing-box check` 校验；
-6. **配置 `systemd` 守护与 `ufw` 防火墙**：先探测当前真实 `SSH_PORT` 防止把你自己关在门外，随后默认拒绝所有入站，**仅放行 SSH 端口与代理监听端口（如 `8443/tcp`）**。
+5. **首次安装与配置复用**。没有配置时生成 UUID、Reality 密钥对及 short ID。已有 `/etc/sing-box/config.json` 时默认保留原文件，使用其中的端口、域名和凭据；旧版本没有保存公钥时，脚本会从原有私钥推导并补齐。
+6. **服务与防火墙**。脚本启用并重启 systemd 服务，确认其活动后，为所有识别到的 SSH 端口和实际的代理监听端口添加 UFW 放行规则，然后设置入站默认拒绝并启用 UFW。原有 UFW 放行规则仍然有效。
 
 ### 操作步骤
 
 > [!WARNING]
-> 在开启防火墙前，请务必确认你当前登录 VPS 使用的 SSH 端口号（部分服务商默认不是 `22`，而是随机高端口）。
+> 执行前请确认 SSH 管理端口及服务商控制台的恢复入口。脚本合并 `sshd -T` 返回的所有端口、`SSH_CONNECTION` 的服务端端口以及显式的 `SSH_PORT`。如果 sudo 清除了会话变量，或 systemd socket 另有端口，请用 `SSH_PORT` 补齐。列表为空或有非法端口时，脚本会在修改防火墙前退出。请保留已有会话，另开一个 SSH 连接确认可重新登录。
 
 通过 SSH 登录你的 Linux VPS 后执行（按需替换环境变量）：
 
 ```bash
 # 下载或上传本仓库中的 setup-singbox-reality.sh 后执行
-# 示例：指定你的 SSH 端口（若不填脚本会尝试从 sshd 自动探测）、监听端口 8443、目标时区
+# 将 22 替换为实际的管理端口；多个端口用逗号分隔，如 SSH_PORT=22,2222
 sudo SSH_PORT=22 \
      LISTEN_PORT=8443 \
      SNI_DOMAIN=www.apple.com \
@@ -69,6 +69,10 @@ sudo SSH_PORT=22 \
 ```
 
 脚本执行完毕后，终端末尾会打印出一组客户端连接信息（`server`、`server_port`、`uuid`、`flow`、`server_name`、`public_key`、`short_id`），请妥善复制到你本地的 `config/sing-box.client.local.json` 中（参考 [`config/sing-box.client.example.json`](../config/sing-box.client.example.json)）。
+
+**重复运行与轮换。** 日常重跑默认复用现有配置，不需要更新客户端。安装器以本项目的 JSON 模板为输入契约，连接信息取自唯一的 VLESS Reality 入站及其首个用户和 short ID。公钥副本保存在 `/etc/sing-box/reality.pub`，仅 root 可读写。
+
+需要重新签发整套凭据时，在上面的命令中显式加入 `ROTATE_CREDENTIALS=true`，并传入希望继续使用的 `LISTEN_PORT`、`SNI_DOMAIN`。轮换会用部署模板重建配置，生效后应更新所有客户端。脚本先将候选配置写入同目录的私有临时文件，通过 `sing-box check` 后，以权限 `0600` 备份旧文件到 `/etc/sing-box/config.json.bak.*`，再以原子重命名安装权限为 `0600` 的新配置。如果服务启动失败，脚本会恢复旧配置并尝试重启，错误详情可用 `journalctl -u sing-box` 查看。备份包含仍需保密的私钥和 UUID。
 
 > [!NOTE]
 > **关于 SSH 密钥登录的小提示**：部分 VPS 面板的 `重装/重置密码` 功能会由 `cloud-init` 覆盖 `/etc/ssh/sshd_config` 并关掉公钥或改回密码登录；如果你在面板改过密码，请确认一下 SSH 还能正常连接且密钥是否保留。
