@@ -15,7 +15,7 @@
 
 *Dual-Channel Network Isolation · Single-Outbound Fail-Closed Tunnel · Atomic WFP Kill Switch · Agent-Executable Playbook*
 
-[痛点对照](#为什么-90-的教程依然会漏-ip) · [双通道架构](#核心隔离架构图) · [VPS 选型与纯净度体检](#vps-选型与-ip-纯净度速查) · [十大踩坑雷区](#十大高危雷区与工程暗坑速查) · [能力矩阵](#能力与验证状态) · [快速开始](#快速开始)
+[痛点对照](#常见的出口泄漏场景) · [双通道架构](#核心隔离架构图) · [VPS 选型与纯净度体检](#vps-选型与-ip-纯净度速查) · [十大踩坑雷区](#十大高危雷区与工程暗坑速查) · [日常使用 Claude](#日常使用-claude-的注意事项) · [能力矩阵](#能力与验证状态) · [快速开始](#快速开始)
 
 </div>
 
@@ -26,17 +26,17 @@
 
 ---
 
-## 为什么 90% 的教程依然会漏 IP？
+## 常见的出口泄漏场景
 
-很多人在 Windows 上既要保留原有日常代理（跑其他海外工具、浏览器或国内直连），又想在纯净固定的专属出口下稳用 Claude Web / CLI / IDE，结果按普通教程配置完还是经常莫名触发风控——根源在于**只堵了表面、漏了底层**：
+在 Windows 上保留日常代理，同时给 Claude Web、CLI 和 IDE 指定单独出口时，需要分别核对浏览器、终端及其子进程实际走哪条线路。
 
-| 常见做法的真实漏洞 | 为什么会悄悄漏 IP / 触发风控 | 本项目的工程解法 |
+| 常见配置 | 可能出现的问题 | 本项目的工程解法 |
 |---|---|---|
-| **用共享机场分流规则，或靠手动切换全局代理** | 同 IP 几百人混用连坐；手动切回直连时只要忘关后台进程或标签页，瞬间发生跨区瞬移 | **双通道物理并行**：日常主代理完全不动；目标工具死绑本地 `127.0.0.1:10890`，外层用 `bind_interface` 绕开主 TUN 直连独享 VPS |
+| **用共享节点分流，或手动切换全局代理** | 切换后，后台进程和仍打开的标签页可能从另一个出口发起新请求 | **双通道并行**：目标工具使用本地 `127.0.0.1:10890`，外层用 `bind_interface` 选择物理接口 |
 | **只在终端脚本设 `HTTP_PROXY` 环境变量** | 从 CMD、Git Bash、`pwsh -NoProfile` 或子进程误启直接裸连；或父终端带有 `NO_PROXY=*` 让预检探针失效 | **内核级物理熔断 + 抗污染预检**：Windows 防火墙直接封死程序所有非回环 IPv4/IPv6 出站；预检使用 `System32\curl.exe -q --noproxy` |
 | **用 `New-NetFirewallRule` 写死 `nvm` 路径** | `nvm` 的符号链接与 npm 的 NTFS 硬链接会导致 WFP 规则**静默匹配失败**，体检看似正常、实测照样直连 | **严格硬链接展开**：强制用 `fsutil hardlink list` 解析全部真实物理映像路径，v4 蓝绿原子切换杜绝更新空窗 |
 | **启动隔离 VS Code 只传 `--user-data-dir`** | VS Code 的扩展默认仍装进共享 `~/.vscode/extensions`，日常普通 VS Code 会顺带加载扩展并漏扫内置二进制 | **双目录物理隔绝**：强制同时传入 `--user-data-dir` 与 `--extensions-dir`，并将扩展内置 `claude.exe` 纳入防火墙 |
-| **指纹浏览器把噪音全开 + 随机指纹** | 虚假的 Canvas / WebGL / Audio 随机噪音反而会被风控脚本一眼识别为伪造环境 | **零假噪音指纹策略**：仅留媒体设备 `Auto`，其余硬件参数全选「真实」，关闭随机指纹，WebRTC 禁用 |
+| **每次启动都随机化浏览器参数** | 同一测试前后的浏览器环境不同，难以复现问题 | 保留真实设备参数，在同一配置中验证代理和 WebRTC 行为 |
 | **在双通道宿主机直接装原生 Claude Desktop** | Electron 强吃系统代理，`CoworkVMService` 的 Hyper-V NAT 完全无视环境变量，MSIX 更新还会换路径 | **诚实分离 + Hyper-V 蓝图**：明确标出风险边界，提供独立工作站 VM + `nftables` 持久丢弃网关完整蓝图 |
 
 ---
@@ -81,19 +81,21 @@ flowchart LR
 
 | 路线 | IP 归属与共享度 | 推荐度 | 核心结论 |
 |---|---|---|---|
-| **普通共享机场** | 机房节点、百人共享 | ❌ **不建议** | 邻里连坐 + 地区跳变重灾区 |
+| **普通共享机场** | 多用户共用机房节点 | ❌ **不建议** | 出口可能轮换，难以复现需要固定出口的测试 |
 | **独享静态住宅代理 (ISP)** | 真实民宅宽带 IP | 🟡 **备选** | 纯净度高，但国内直连常较慢且需额外配置中转 |
 | **原生家宽 / 双 ISP 属性 VPS** | 当地宽带 ASN、独享固定 IP | ⭐ **最推荐** | 性价比与纯净度最佳平衡，配合本架构双通道只走 Claude，省流量又干净 |
-| **优化线路机房 VPS** | Hosting / BGP 机房段 | 🟡 **谨慎备选** | 延迟极低，但需避开长期被批量注册玩坏的廉价机房段，先验分再上号 |
+| **优化线路机房 VPS** | Hosting / BGP 机房段 | 🟡 **备选** | 可优先测试跨网延迟、晚高峰稳定性和出口是否固定 |
 
 **买 VPS 三条铁律**：① **第一单永远选月付**，先验净 IP 再决定长留；② 配置 **2 核 / 512MB~1GB + Swap** 足以稳跑单人隧道，把预算花在 **IP 与 ASN 质量**上；③ 严守**一人一机一 IP**，绝不借人共用，设好到期续费提醒防逾期清机丢 IP。
 
-### 2. 上号前「四站联合体检」硬标准（全部免登录、零副作用）
+### 2. 用四组检测核对网络出口
 
-| 检测站点 / 命令 | 重点看什么 | 过关基线（满足后再注册/登录） |
+这些站点能看到发起请求的出口 IP，第三方自评的信誉分也只反映该站的判断。使用 Claude 的地区资格以实际所在地及 Anthropic 的政策为准。[支持地区政策](https://www.anthropic.com/legal/supported-regions)
+
+| 检测站点 / 命令 | 重点看什么 | 如何解读 |
 |---|---|---|
-| **[IPPure](https://ippure.com/) & [Claude 环境页](https://ippure.com/claude)** | `fraudScore`、`isResidential`、环境分 | 风险分越低越好；环境分参考 `< 30/100`，无本地宽带 DNS / WebRTC 候选 |
-| **[BrowserScan](https://www.browserscan.net/)** | 浏览器指纹真实度、DNS、WebRTC | 真实度 **95%～100%**，时区/语言/DNS 与目标城市对齐 |
+| **[IPPure](https://ippure.com/) & [网络环境页](https://ippure.com/claude)** | IP、ASN、住宅或机房标签 | 核对出口与运营商是否符合配置预期 |
+| **[BrowserScan](https://www.browserscan.net/)** | DNS、WebRTC | 检查浏览器是否暴露了测试预期之外的网络地址 |
 | **[cleanip.io](https://cleanip.io/) & [ip.net.coffee](https://ip.net.coffee/)** | 多关联域名标签与信任分 | 关联域名绿灯通过，无大面积标黑或死循环挑战盾 |
 | **官方双域名 `/cdn-cgi/trace`** | `claude.ai` 与 `claude.com` 的 `ip=` / `loc=` / `ts=` | 两者 `ip=` 严格等于你的 VPS IP，`loc=` 对齐国家码，时钟误差 `< 2s` |
 
@@ -112,16 +114,22 @@ curl.exe -q -fsS --max-time 10 --noproxy "localhost,127.0.0.1,::1" -x http://127
 > 1. **`nvm` 符号链接 + 硬链接导致防火墙“假保护”**：直接填符号链接路径进 Windows 防火墙不会拦截真实 `claude.exe`，必须经 `fsutil hardlink list` 展开。
 > 2. **隔离 VS Code 漏加 `--extensions-dir`**：扩展会串回日常共享目录；且装完官方 `Claude Code` 扩展后必须重刷一次防火墙纳入其自带的第二个 `claude.exe`。
 > 3. **直接从桌面双击 AdsPower 生成的 PWA 图标**：脱离管理器打开会丢失 `--extended-parameters` 注入的代理与指纹，推荐管理器开启后拖独立窗 + `F11` 全屏沉浸。
-> 4. **指纹浏览器乱开“Canvas/WebGL 噪音”**：虚假随机噪音在现代风控眼里比默认环境更像机器脚本，除了媒体设备外底层硬件应全选「真实」。
+> 4. **复测前随机更换浏览器参数**：保留同一配置，每次只改一项，再对比代理、DNS 和 WebRTC 的结果。
 > 5. **在日常双通道宿主机裸装原生 Claude Desktop**：`CoworkVMService` 走的 Hyper-V NAT 完全无视系统/环境变量代理，请使用第 06 章 Hyper-V 隔离方案。
 
-> [!CAUTION]
-> **5 条账号、支付与日常行为红线**（详见 [`第 07 章`](./docs/07-account-billing-and-safety.md)）：
-> 6. **在日常普通浏览器直接左键点开验证邮件链接**：老邮箱务必先关「自动加载外部图片」，始终**右键复制链接粘贴回隔离浏览器**打开。
-> 7. **绑卡遇 `Card declined` 连续猛点重试**：连续失败会触发 Stripe 防盗刷锁定，务必先停手核对账单地址与银行 App 限额，隔半小时以上再试。
-> 8. **结账没注意默认 `Yearly` 与网页翻译扩展**：结算前务必先切换 `Monthly`，严禁在支付页开启任何网页自动翻译/改 DOM 的插件。
-> 9. **接入第三方号池/反代或挂死循环刷量脚本**：多人共享 IP 连坐、无人值守自动化脚本会触发反蒸馏降权；严禁触碰逆向破解/攻击载荷等一票否决红线。
-> 10. **手机插本地卡裸登主力号，或拿手机直接扫 KYC 二维码**：本地 SIM 运营商与移动基站切换风险极高；身份核验全程必须在同一隔离桌面浏览器内完成。
+### 日常使用 Claude 的注意事项
+
+以下按个人版 Claude 的公开条款整理，核对日期为 2026-11-30。提问前先确认任务目的、操作对象和授权范围；贴日志或样本时，移除密钥和可识别个人的信息。使用 API 或组织账号时，另查适用的商业条款。[个人服务条款](https://www.anthropic.com/legal/consumer-terms) · [商业条款](https://www.anthropic.com/legal/commercial-terms)
+
+| 场景 | 日常怎么做 |
+|---|---|
+| **账号与凭据** | 在受支持地区使用本人账号，如实填写注册和账单信息。不要拼车、租号、转售订阅，或把密码、会话令牌、API 密钥交给代充或共享服务。[账号条款](https://www.anthropic.com/legal/consumer-terms) · [支持地区](https://www.anthropic.com/legal/supported-regions) |
+| **Claude Code 与自动化** | 可以用官方 Claude Code 编写代码、跑测试、做评审。程序化集成走官方 API 或 Anthropic 明确许可的方式；遵守额度和速率限制，不用脚本抓取个人网页版回答或轮换账号绕过限额。[服务使用条款](https://www.anthropic.com/legal/consumer-terms) |
+| **生物与生命科学** | 阅读公开论文、解释细胞生物学概念属于正常学习。不要索取制造生物武器、增强病原体危害或传播能力的可执行方案。具体边界取决于请求会帮助完成什么。[使用政策](https://www.anthropic.com/legal/aup) |
+| **逆向与安全研究** | 调试自己的程序、分析崩溃和修复漏洞时，明确软件归属与测试范围。不要入侵未获授权的系统、窃取凭据或制作恶意软件。个人条款另行限制对 **Anthropic 服务本身**的逆向、反编译和反汇编，并保留适用法律例外。[使用政策](https://www.anthropic.com/legal/aup) · [个人条款 §3](https://www.anthropic.com/legal/consumer-terms) |
+| **模型蒸馏与训练数据** | 可以学习知识蒸馏原理、讨论公开论文。不要未经授权采集 Claude 的回答或推理来复制模型能力，也不要用该服务开发或训练与其竞争的模型。官方已公开说明这类能力提取的边界。[个人条款 §3](https://www.anthropic.com/legal/consumer-terms) · [蒸馏说明](https://www.anthropic.com/news/distillation-defenses) |
+
+**遇到拒答、限额或停用时，看具体提示。** Anthropic 明确说明，单次输出被安全机制拦截，本身不足以认定账号违规。感觉回答变短也不足以判断账号被“降权”。看到用量上限，先查 `Settings → Usage` 和重置时间；收到正式警告，停止相关用法并核对对应政策；账号被停用且认为有误，登录受限账号提交官方申诉。[使用政策](https://www.anthropic.com/legal/aup) · [用量说明](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) · [申诉入口与流程](https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals)
 
 ---
 
@@ -135,7 +143,7 @@ curl.exe -q -fsS --max-time 10 --noproxy "localhost,127.0.0.1,::1" -x http://127
 | **终端与 IDE 隔离** | `claude` CLI + 隔离版 VS Code | 🟢 **实机已验证** | `CLAUDE_CONFIG_DIR` 隔离金库（内置代理兜底）、`try/finally` 环境还原、双目录隔离 | [`04-cli-vscode-isolation.md`](./docs/04-cli-vscode-isolation.md) |
 | **内核级物理熔断** | Windows Defender Firewall (WFP) | 🟢 **实机已验证** | `fsutil` 展开符号链接/硬链接、v4 零空窗原子切换、10 项防假绿严格体检 | [`05-firewall-killswitch-and-testing.md`](./docs/05-firewall-killswitch-and-testing.md) |
 | **原生桌面端隔离** | Claude Desktop (`Chat`/`Cowork`/`Code`) | 🔵 **架构设计蓝图** | Hyper-V 专属 Win11 VM + 双网卡 Linux `sing-box TUN` & `nftables` 持久关断网关 | [`06-claude-desktop-architecture.md`](./docs/06-claude-desktop-architecture.md) |
-| **账号、账单与合规** | 全平台日常使用纪律 | 🟢 **实操汇总** | 邮箱/收信防泄露、温和过渡、合法地区账单对齐、Monthly/Yearly 避坑、申诉指引 | [`07-account-billing-and-safety.md`](./docs/07-account-billing-and-safety.md) |
+| **账号、账单与合规** | 个人账号 | **使用指南** | 登录凭据、订阅与支付、用量提示、账号警告与申诉 | [`07-account-billing-and-safety.md`](./docs/07-account-billing-and-safety.md) |
 | **macOS 双通道与客户端隔离（v1.1）** | Apple 芯片 / Intel Mac | 🟡 **Community Beta** | 用户级 LaunchAgent 守护、`zsh` 子壳零污染隔离、LuLu/PF/VM 三路出站保护方案 | [`08-macos-dual-channel-and-isolation.md`](./docs/08-macos-dual-channel-and-isolation.md) |
 
 ---
@@ -202,7 +210,7 @@ claude-safe-workbench/
 │   ├── 04-cli-vscode-isolation.md                      # CLI 隔离金库、VS Code 双目录隔离与迁移清单
 │   ├── 05-firewall-killswitch-and-testing.md           # Windows 防火墙 WFP v4 原子熔断与绕过穿透验收
 │   ├── 06-claude-desktop-architecture.md               # [蓝图] Desktop Hyper-V 隔离网关与 Cowork 验证矩阵
-│   ├── 07-account-billing-and-safety.md                # 邮箱隔离、温和过渡、合法账单避坑与申诉指南
+│   ├── 07-account-billing-and-safety.md                # 账号、支付、用量提示与申诉
 │   └── 08-macos-dual-channel-and-isolation.md          # [Beta] macOS 双通道、LaunchAgent 与六项验收
 └── scripts/
     ├── audit-secrets.ps1                               # Git 提交前工作区 + 暂存区敏感信息审计脚本
