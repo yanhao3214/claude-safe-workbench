@@ -7,6 +7,9 @@ config/*.local.*
 .env
 .env.*
 
+# Local publishing drafts and screenshots
+/publish/
+
 # Binaries & downloads
 *.exe
 *.tar.gz

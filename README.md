@@ -26,6 +26,8 @@
 
 ---
 
+> 📖 **第一次来，建议先读这篇实战长文**：[《终结 Claude 防封玄学：一个工程师的双通道物理隔离与内核级防漏实战》](./docs/00-field-guide-article.md)。从注册、使用到断开隧道验证，配有 4 张高清图解和避坑速查。
+
 ## 常见的出口泄漏场景
 
 在 Windows 上保留日常代理，同时给 Claude Web、CLI 和 IDE 指定单独出口时，需要分别核对浏览器、终端及其子进程实际走哪条线路。
@@ -137,6 +139,7 @@ curl.exe -q -fsS --max-time 10 --noproxy "localhost,127.0.0.1,::1" -x http://127
 
 | 模块 | 目标端 | 状态 | 核心保障机制 | 详情文档 |
 |---|---|---|---|---|
+| **实战导读** | Web、CLI、VS Code 与 Desktop | **入门长文** | 从出口体检读到断线验收，串起 Windows 实机经验、Desktop 蓝图与 macOS Beta | [第 00 章 · 通俗实战长文](./docs/00-field-guide-article.md) |
 | **服务端与链路基建** | Linux VPS (`sing-box v1.14.5`) | 🟢 **实机已验证** | `VLESS + XTLS-Vision + Reality`、Swap、BBR、IPv4 优先、默认复用凭据、`ufw` 防锁死 | [`01-vps-and-network.md`](./docs/01-vps-and-network.md) |
 | **双通道与守护进程** | Windows 本机独立隧道 | 🟢 **实机已验证** | 单出站无 `direct`、`bind_interface` + `auto_detect_interface`、Watchdog 3 秒自愈 | [`02-windows-dual-channel.md`](./docs/02-windows-dual-channel.md) |
 | **网页端隔离** | AdsPower (`SunBrowser`) | 🟢 **实机已验证** | 固定代理、WebRTC 禁用、真实硬件参数（去假噪音）、防误触桌面 PWA 指南 | [`03-web-adspower-guide.md`](./docs/03-web-adspower-guide.md) |
@@ -184,6 +187,8 @@ cd claude-safe-workbench
 
 ## 目录导航
 
+[第 00 章 · 通俗实战长文](./docs/00-field-guide-article.md) 从头讲一遍整套做法。按平台或具体问题查阅时，可展开下方目录找对应章节。
+
 <details>
 <summary>点击展开完整仓库目录树（含全部配置模板、文档与跨平台脚本）</summary>
 
@@ -193,7 +198,8 @@ claude-safe-workbench/
 ├── LICENSE                                             # MIT 开源协议
 ├── README.md                                           # 项目首页与速查手册
 ├── assets/
-│   └── banner.png                                      # 项目 Banner
+│   ├── banner.png                                      # 项目 Banner
+│   └── guide/                                          # 第 00 章的四张公开图解
 ├── config/
 │   ├── env.example.json                                # 单一配置中心模板（复制为 env.local.json）
 │   ├── sing-box.client.example.json                    # 客户端单出站无直连配置模板
@@ -204,6 +210,7 @@ claude-safe-workbench/
 │   ├── com.claude-safe-workbench.sing-box.plist.example# [macOS] 用户级 LaunchAgent 模板
 │   └── pf-macos-anchor.example.conf                    # [macOS] PF anchor 只读参考规则
 ├── docs/
+│   ├── 00-field-guide-article.md                       # 通俗实战长文与避坑速查
 │   ├── 01-vps-and-network.md                           # VPS 选型、买机避坑、四站纯净度体检与服务端脚本
 │   ├── 02-windows-dual-channel.md                      # Windows 双通道共存、Watchdog 守护与本机清理
 │   ├── 03-web-adspower-guide.md                        # AdsPower 去假噪音配置与防 PWA 丢参
