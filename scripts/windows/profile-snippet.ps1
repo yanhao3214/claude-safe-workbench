@@ -1,35 +1,25 @@
-﻿# 将以下片段追加到你的 PowerShell Profile 中：
-#   PowerShell 7: $HOME\Documents\PowerShell\Microsoft.PowerShell_profile.ps1
-#   Windows PowerShell 5.1: $HOME\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1
-# 请将下方的 REPO_ROOT_PATH 替换为你本地克隆 claude-safe-workbench 的实际目录。
-
+﻿# Append to both Windows PowerShell and PowerShell 7 profiles.
+# Replace REPO_ROOT_PATH with the local clone path; do not publish the edited profile.
+# Wrapper options use their complete names and precede native CLI options.
 # >>> Claude Safe Workbench Guard >>>
 function claude {
-    $claudeArgs = $args
-    $tunnelLib = "REPO_ROOT_PATH\scripts\windows\tunnel-lib.ps1"
-    if (-not (Test-Path $tunnelLib)) {
-        Write-Host "[ClaudeGuard] 未找到 $tunnelLib，已拦截执行以防裸连！" -ForegroundColor Red
-        return
-    }
-    . $tunnelLib
+    # No param block: preserve native short options and avoid common-parameter binding.
+    $library = 'REPO_ROOT_PATH\scripts\windows\tunnel-lib.ps1'
     try {
-        $cfg = Get-WorkbenchConfig
+        if (-not (Test-Path -LiteralPath $library -PathType Leaf)) { throw 'Guard library is missing.' }
+        . $library
+        $invocation = ConvertTo-IsolatedClaudeInvocation -Arguments $args
+        if ($invocation.PromptWorkspace) {
+            $workspace = Read-Host 'Enter the full path of the dedicated project directory'
+            if ([string]::IsNullOrWhiteSpace($workspace)) { throw 'No workspace selected.' }
+            Set-Location -LiteralPath $workspace -ErrorAction Stop
+        }
+        Invoke-IsolatedClaudeCli -ClaudeArgs $invocation.ClaudeArgs -VaultDir $invocation.VaultDir -ProxyUrl $invocation.ProxyUrl -ExpectedIp $invocation.ExpectedIp -ValidateOnly:$invocation.ValidateOnly
     } catch {
-        Write-Host "[ClaudeGuard] $($_.Exception.Message)" -ForegroundColor Red
-        return
-    }
-    $info = Test-IsolatedTunnel -Cfg $cfg
-    if (-not $info) {
-        return
-    }
-    $claudeBin = Get-Command claude.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
-    if (-not $claudeBin) {
-        Write-Host "[ClaudeGuard] 未找到 claude.cmd" -ForegroundColor Red
-        return
-    }
-    Write-Host "[ClaudeGuard] 已锁死隔离通道 ($($info.ip))" -ForegroundColor DarkGreen
-    Invoke-WithIsolatedClaudeEnv -Cfg $cfg -Action {
-        & $claudeBin @claudeArgs
+        [Console]::Error.WriteLine("[ClaudeGuard] REFUSED: $($_.Exception.Message)")
+        $global:LASTEXITCODE = 1
     }
 }
+# A profile alone cannot cover CMD, Git Bash or -NoProfile.
+# Put scripts\windows\shims first on PATH and configure claudeExePath in env.local.json.
 # <<< Claude Safe Workbench Guard <<<

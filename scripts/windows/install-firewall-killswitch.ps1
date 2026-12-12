@@ -65,7 +65,7 @@ Write-Host ""
 
 # Step 2: Snapshot existing rules (DO NOT delete yet — zero unprotected window)
 $oldRules = @(Get-WorkbenchFirewallRules -RuleGroup $ruleGroup -PolicyStore PersistentStore)
-$gen = (Get-Date).ToString("yyyyMMddHHmmss")
+$gen = (Get-Date).ToString("yyyyMMddHHmmssfff") + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
 $newNames = New-Object System.Collections.Generic.List[string]
 
 Write-Host "[INFO] 开始原子写入新一代规则 (Generation: $gen)，旧代规则 ($($oldRules.Count) 条) 在校验通过前继续生效..." -ForegroundColor DarkCyan
@@ -118,9 +118,12 @@ try {
         Write-Host "[OK] $rn -> $($appFilter.Program)" -ForegroundColor Green
     }
 
-    $audit = Test-FirewallProtection -Cfg $cfg -IncludeSunBrowser:$includeSunBrowser -PolicyStore "ActiveStore"
-    if (-not $audit.Passed) {
-        throw ("ActiveStore 覆盖率核验未通过: " + ($audit.Issues -join "; "))
+    foreach ($store in @('PersistentStore','ActiveStore')) {
+        # Restrict coverage to this generation: healthy old rules must never mask a broken replacement.
+        $audit = Test-IsolatedFirewallProtection -Cfg $cfg -IncludeSunBrowser:$includeSunBrowser -PolicyStore $store -RuleNames $newNames.ToArray() -Targets $targets
+        if (-not $audit.Passed) {
+            throw ("$store 新代独立覆盖率核验未通过: " + ($audit.Issues -join "; "))
+        }
     }
 } catch {
     Write-Host "[FAIL] 写入或核验新一代规则失败: $($_.Exception.Message)" -ForegroundColor Red

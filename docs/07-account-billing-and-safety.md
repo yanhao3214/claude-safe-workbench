@@ -34,6 +34,7 @@
 
 - **日常用量。** 同一订阅下的网页版、桌面版和 Claude Code 共享用量。可让 Claude 处理架构设计、方案权衡与疑难排错，将可重复的批量操作交给本地工具。[官方用量说明](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work)
 - **Pro 升 Max。** 经常达到使用上限时，可在账单设置查看升级选项。确认当前渠道显示的应付金额、生效时间及本期抵扣后再提交。[官方升级说明](https://support.claude.com/en/articles/11049752-how-do-i-sign-up-for-the-max-plan)
+- **升档控制变量。** 保持已经验收的浏览器、出口和登录环境，先只变更套餐并保存确认结果，再考虑启用其他功能。不要同时更换出口、浏览器指纹、支付方式和连接器；这便于排查账单或授权问题，不意味着存在固定的“养号周期”。
 - **额外计费。** 若套餐提供 usage credits，购买或启用前请核对价格、自动充值设置及预算上限。[官方使用点数说明](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans)
 
 ---
@@ -44,8 +45,17 @@
 2. **界面与隐私设置**：
    - `Appearance → Transcript width`：从窄列 `Narrow` 改为 **`Wide`（宽屏）**，阅读长表格、Mermaid 图和代码块舒适得多；
    - `Privacy`：根据自身对数据隐私的需求，确认是否关闭模型训练授权（如 `Help improve Claude`）；
-   - **`Connectors / Tool Permissions`（工具权限提示）**。只授权当前任务所需的账号、数据和操作，留意工具在哪些情况下可以自动执行。
+   - **`Connectors / Tool Permissions`（工具权限提示）**。本隔离方案禁止跨地区混绑外部个人账号，包括 Duet 或其他产品引导的 OAuth。工作连接器需单独设计账号边界、审查读写权限及撤销方式；不要把换 IP 当成撤销授权。[官方连接器说明](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities)
 3. **长对话。** 模型、功能及对话长度都会影响用量。切换主题时可以另开对话，用 `Projects` 保存反复需要的背景资料。[用量与上下文长度说明](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work)
+
+日常动作可按下表快速判断，完整边界见 [第 03 章](./03-web-adspower-guide.md#四日常交互安全动作与高危禁区)。这是本项目的隔离约束，不代表官方禁止所有用户使用这些产品。
+
+| 可采用的动作 | 本方案禁止的扩展动作 |
+|---|---|
+| 正常对话、官方语言/主题设置、上传已脱敏文件 | 在日常 Chrome 中接入 `Claude in Chrome`，把日常标签页与账号引入隔离会话 |
+| 审阅后导出 Markdown、在普通编辑器查看 | 用第三方脚本、翻译或摘要扩展读取、改写对话 DOM |
+| 官方护眼设置；确有需要时审查过的零脚本 `USER` 级本地 CSS | 注入 JavaScript、远程 CSS/字体/图片、修改登录或付款页面交互 |
+| 逐项核对已授权服务与权限，撤销不再需要的授权 | 跨地区绑定个人连接器或 Duet OAuth，未经审查导入个人邮箱/网盘/日历 |
 
 ---
 

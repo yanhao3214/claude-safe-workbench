@@ -101,20 +101,16 @@ VPN / 代理 / 匿名网络  三项均未检测到
 
 **用起来其实极省心：** 你平时完全不用懂底层的路由和防火墙命令。每次打开 Claude 网页或终端前，双击仓库里的 **[`一键环境体检.bat`](./scripts/windows/一键环境体检.bat)**，从隧道进程一路查到防火墙实际生效的规则。
 
-下面这 **10 行全绿 `[OK]`** 是按脚本检查顺序写的脱敏示例，方便你对照自己的输出：
+新版体检按证据等级输出结果。下面是脱敏示例，实际目标数量以当前程序与硬链接为准：
 
 ```text
-[OK] 本地隧道进程正在运行
-[OK] 崩溃后负责拉起隧道的守护进程正在运行
-[OK] 外层隧道已绑定物理网卡，配置中没有直连出站
-[OK] 通过本机代理测得出口 203.0.113.10，与预期一致
-[OK] 已读取当前系统时区
-[OK] 已找到命令行程序：<命令行安装目录>\启动命令.cmd
-[OK] 编辑器启动器已分别指定用户数据目录和扩展目录
-[OK] 隔离金库 <工作目录>\<金库目录> 已配置本机代理兜底
-[OK] <用户主目录> 中未发现默认凭证或状态文件
-[OK] 生效的防火墙规则已覆盖本次检查中全部目标路径的双栈出站
+[Config-Only] ActiveStore covers <目标数量> current executable paths; all profiles, ports and interfaces checked.
+[Config-Only] Vault mode, policy, proxy fields and approved command hook match the templates.
+[Verified] This proxy probe used the expected exit; listener PID and physical outer connection matched.
+[Untested] Live blocking still requires a controlled endpoint and correlated WFP 5157 evidence; a timeout alone is insufficient.
 ```
+
+这里的 `Verified` 只对应本次代理探测；规则体检通过仍不能代替真实阻断测试。任何必需门禁失败都会返回非零退出码。
 
 真正让我觉得这套折腾值回票价的，是我们在实机穿透测试里**亲手抓出来的 4 个坑**——网上绝大多数教程压根没提过：
 
@@ -123,9 +119,13 @@ VPN / 代理 / 匿名网络  三项均未检测到
 
 一查才发现：`nvm` 管理的 `nodejs` 目录是个**符号链接**，而且 npm 装出来的 `bin\claude.exe` 还是 **NTFS 硬链接**。Windows 内核防火墙根本不认符号链接路径，规则其实拦了个寂寞。
 
-后来我们改用 `fsutil hardlink list` 把磁盘上全部真实物理路径和硬链接全展开，再配上**蓝绿原子切换**（先建齐新规则校验生效、再删旧规则，绝不留裸奔空窗），重跑越狱测试才真正把无代理直连 100% 按死在内核层。
+后来我们改用 `fsutil hardlink list` 把磁盘上全部真实物理路径和硬链接全展开，再配上**蓝绿更新**（只用新一代规则名在 `ActiveStore` 验证全部目标，全部通过后才删旧规则），重跑越狱测试才真正把无代理直连 100% 按死在内核层。
 
 *(补个小细节：父终端如果恰好带了 `NO_PROXY=*`，连 `curl -x` 预检都会被绕过，所以脚本里专门做了抗污染清理。详见[第 05 章](./docs/05-firewall-killswitch-and-testing.md)。)*
+
+启动器现在还会核验当前二进制的所有硬链接、三类网络 Profile、协议/端口/接口范围、本机代理监听 PID 与物理网卡连接、金库关键字段和项目设置。CMD、Git Bash 与 `-NoProfile` 使用受控 shim 进入同一个门禁；直接执行任意路径下的二进制仍不是 shim 能禁止的，内核阻断要另做实测。
+
+学习或写笔记，我更推荐 **纯 CLI + 普通编辑器看 Markdown**，默认选 `notes`：`acceptEdits` 配合禁用命令、网页工具。确需运行代码再切到 `code`；`npm test`、`pytest`、`npx` 都能执行项目代码，不能全局免确认后再期待正则 Hook 拦住所有联网。`--dangerously-skip-permissions` 不提供网络或文件隔离。多地区 AI 协作只交换共享项目目录里的文件，不从一个 Agent 的子进程直接启动另一个。[双模式、双账号与真实威胁边界](./docs/04-cli-vscode-isolation.md)。
 
 ### 坑 2｜隔离 VS Code 只传 `--user-data-dir`，插件照样串回日常窗口
 很多人以为给 VS Code 单独指定 `--user-data-dir` 就隔离干净了。其实 VS Code 的扩展默认还是装进共享的 `~/.vscode/extensions`——你一开平时写代码的普通 VS Code，Claude 插件跟着就加载了！
@@ -140,26 +140,30 @@ AdsPower 是在点「打开」时，通过命令行密文参数把代理和指�
 ### 坑 4｜特别想用原生 Claude Desktop？千万别在双通道宿主机直接裸装，直接上独立虚拟机！
 很多人（包括我自己）都很喜欢原生 Claude Desktop 的三栏 `Code` 工作台和 `Cowork`。但在同时开着日常主代理的 Windows 宿主机上**千万别直接裸装**：
 
-- 它的 `CoworkVMService` 后台服务会拉起自己的 Hyper-V NAT 虚拟网卡，**完全无视系统代理和环境变量**；
+- 旧版或组织版的本地 Cowork 任务可能另有虚拟化网络，不能假定跟随系统代理。个人 Pro / Max / Ultra 自 2026-10-06 起的新 Cowork 任务在云端运行，旧本地任务仍可继续，因此不要为个人版新任务默认开启嵌套虚拟化；[官方迁移说明](https://support.claude.com/en/articles/15520349-use-claude-cowork-on-web-desktop-and-mobile)。
 - MSIX 自动静默更新每次都会换安装目录版本号，按路径写的宿主机防火墙规则一更新就失效。
 
 **最硬核也最省心的终极解法，就是给 Claude Desktop 单独开一台独立虚拟机（VM）**：工作站 Win11 虚拟机只接一张内部网卡（物理上根本没有直连外网的路），唯一默认网关指向一台双网卡轻量 Linux 透明网关，用 **`nftables` 把“内网直接转外网”死死焊在转发链最顶部**——哪怕网关里的 `sing-box` 进程挂了，虚拟机照样 100% 物理断网，0 漏包！
 
 ![Desktop 架构蓝图：工作站独立虚拟机经双网卡 Linux 网关出站，nftables 持久阻断任何 LAN 直出 WAN 的流量。](./assets/guide/04-gateway.png)
 
-这张图是蓝图。“0 漏包”得自己验：让客机持续传一个大文件，在网关 WAN 口抓包，再停掉隧道。传输要断，而且 WAN 口不能出现客机绕过隧道直发的报文，两项都过才算数。
+这张旧版图里的“内部交换机”是概括用语，新部署应采用第 06 章的 **Private** 交换机，避免宿主机与工作 VM 共享该网段。它仍是蓝图。“0 漏包”得自己验：让客机持续传一个大文件，在网关 WAN 口抓包，再停掉隧道。传输要断，而且 WAN 口不能出现客机绕过隧道直发的报文，两项都过才算数。
+
+修正版网关只清理自己的表，修正零源地址 DHCP、WAN 丢弃顺序、TCP MSS 和 QUIC 回退。宿主机只有一张物理网卡时，不要直接把它改成 External Switch；建议独立 USB 有线网卡专供 WAN。工作 VM 只接 Private 网卡，数据经 VMBus 只挂独立卷，外层 Extended ACL 另做拦截，OAuth 登录在 VM 内闭环完成。**已登录 VM 禁止快照回滚**，避免恢复陈旧令牌与会话状态；模板快照应在登录前制作。
 
 完整的 Hyper-V 拓扑、`nftables` 防漏规则模板、本地虚拟硬盘 Git 同步代码姿势和实机验收清单，我都整理在了仓库的👉 [第 06 章 · Claude Desktop 独立虚拟机隔离蓝图](./docs/06-claude-desktop-architecture.md)。
 
 ---
 
+网页端日常操作也整理成了[安全动作与高危禁区表](./docs/03-web-adspower-guide.md)：本方案不启用 Claude in Chrome，不跨区绑定个人连接器或 Duet OAuth，不装第三方 DOM 注入扩展；护眼只用无脚本、无远端资源的 USER 级 CSS。升档时保持设备、出口和账单资料稳定，按实际付款结果处理，不把这些习惯当作账号风控保证。
+
 ## 四、全套开源 + 懒人彩蛋：直接丢给 AI 帮你落地
 
-整套脱敏配置模板、Linux 一键部署脚本（自动识别全部 SSH 端口防锁死、重跑默认复用凭据）、Windows 11 双通道/原子防火墙/10 项严格体检，以及 **macOS Community Beta**（`LaunchAgent` 守护 + `zsh` 子壳隔离）和 8 篇保姆级实战文档，已经全部开源：
+整套脱敏配置模板、Linux 一键部署脚本（自动识别全部 SSH 端口防锁死、重跑默认复用凭据）、Windows 11 双通道/蓝绿防火墙/强制启动门禁与分级体检，以及 **macOS Community Beta**（`LaunchAgent` 守护 + `zsh` 子壳隔离）和 8 篇保姆级实战文档，已经全部开源：
 
 👉 **GitHub 仓库**：https://github.com/yanhao3214/claude-safe-workbench
 
-**最省事的用法**：仓库里专门写了一份给 AI 看的 [`AGENT-GUIDE.md`](./AGENT-GUIDE.md)。你不用一行行啃脚本，克隆下来后直接把下面这句话丢给能操作你电脑的 **Codex / Claude Code / Antigravity**：
+**最省事的用法**：仓库里专门写了一份给 AI 看的 [`AGENT-GUIDE.md`](./AGENT-GUIDE.md)。你不用一行行啃脚本，克隆下来后直接把下面这句话丢给能操作你电脑的 **本地编程助手**：
 
 > 按 `AGENT-GUIDE.md` 先只读检查我的电脑，确认后再帮我生成隔离配置并跑完无账号穿透验收。
 

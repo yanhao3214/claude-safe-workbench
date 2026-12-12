@@ -41,9 +41,9 @@ Keep your everyday proxy while routing Claude through a dedicated local tunnel. 
 | 搭建 Linux VPS 单出口 | 🟢 作者已实机验证 | [01 · 选线路、部署服务端、保住 SSH](./docs/01-vps-and-network.md) |
 | Windows 11 上让两条线路共存 | 🟢 作者已实机验证 | [02 · 绑物理网卡、配置守护进程](./docs/02-windows-dual-channel.md) |
 | 给网页端指定出口 | 🟢 Windows 实测 | [03 · AdsPower 配置与启动方式](./docs/03-web-adspower-guide.md) |
-| 隔离 CLI 配置和 VS Code 扩展 | 🟢 Windows 实测 | [04 · 独立配置目录与启动器](./docs/04-cli-vscode-isolation.md) |
+| 隔离 CLI 配置和 VS Code 扩展 | 门禁与双模式已有离线回归，换机需实测 | [04 · 独立配置目录与启动器](./docs/04-cli-vscode-isolation.md) |
 | 拦住目标程序的直连 | 🟢 Windows 实测，换机后需重新验收 | [05 · 刷新防火墙规则与查阻断日志](./docs/05-firewall-killswitch-and-testing.md) |
-| 给原生 Claude Desktop 单独一台工作站 | 🔵 Hyper-V 架构蓝图 | [06 · 双网卡网关与 WAN 抓包验收](./docs/06-claude-desktop-architecture.md) |
+| 给原生 Claude Desktop 单独一台工作站 | 🔵 修正版 Hyper-V 架构蓝图，待 VM 实测 | [06 · 双网卡网关与 WAN 抓包验收](./docs/06-claude-desktop-architecture.md) |
 | 查询注册、绑卡、用量或申诉 | 账号使用指南 | [07 · 账号与账单](./docs/07-account-billing-and-safety.md) |
 | 在 Mac 上搭建双通道 | 🟡 Community Beta，待 Mac 实机端到端验收 | [08 · LaunchAgent、zsh 和六项验收](./docs/08-macos-dual-channel-and-isolation.md) |
 
@@ -68,7 +68,7 @@ cd claude-safe-workbench
 
 1. **先把服务端跑起来。** 按[第 01 章](./docs/01-vps-and-network.md)运行 [Linux 部署脚本](./scripts/linux/setup-singbox-reality.sh)。脚本默认复用已有配置。检测不到 SSH 管理端口时会在启用 UFW 前停下，请用 `SSH_PORT` 传入实际端口。
 2. **准备本机隧道。** 将对应架构的 [sing-box](https://github.com/SagerNet/sing-box/releases) 放进 `bin/sing-box.exe`。把[环境模板](./config/env.example.json)和[客户端模板](./config/sing-box.client.example.json)分别复制为 `config/env.local.json`、`config/sing-box.client.local.json`，填好出口、凭据与接口。[Windows 配置说明](./docs/02-windows-dual-channel.md)
-3. **准备你平时要用的入口。** 网页端从管理器启动。CLI 与 VS Code 按[第 04 章](./docs/04-cli-vscode-isolation.md)设置独立目录。如果想在终端直接输入 `claude`，先把 [PowerShell 片段](./scripts/windows/profile-snippet.ps1)里的 `REPO_ROOT_PATH` 换成仓库实际路径，再加入自己的 Profile。
+3. **准备你平时要用的入口。** 学习和笔记推荐纯 CLI 配普通编辑器，从 `notes` 模式开始；需要执行代码时切换 `code`，命令执行仍需按权限确认。 网页端从管理器启动。CLI 与 VS Code 按[第 04 章](./docs/04-cli-vscode-isolation.md)设置独立目录。如果想在终端直接输入 `claude`，先把 [PowerShell 片段](./scripts/windows/profile-snippet.ps1)里的 `REPO_ROOT_PATH` 换成仓库实际路径，再加入自己的 Profile。
 4. **装守护和防火墙规则。** [注册守护任务](./scripts/windows/register-tunnel-task.ps1)后，它随当前用户登录启动。隧道异常退出通常等 3 秒再试，连续 5 次快速失败后等 15 秒。装好 CLI 和扩展后，再运行[启用或刷新规则](./scripts/windows/启用-防火墙物理熔断.bat)。需要撤销时，用[撤销脚本](./scripts/windows/撤销-防火墙物理熔断.bat)移除对应规则组。
 5. **验证再开工。** 运行[一键环境体检](./scripts/windows/一键环境体检.bat)，再按[第 05 章](./docs/05-firewall-killswitch-and-testing.md)验证断线和直连阻断。换了 Node 版本、升级浏览器内核或新装了扩展，都值得回来重新查一遍。
 
@@ -84,6 +84,9 @@ cd claude-safe-workbench
 |---|---|
 | 浏览器出口对了，终端却走了另一条线 | 分别在两个客户端核对出口。父终端的 `NO_PROXY=*` 能让测试请求跳过代理，预检要显式指定回环例外。[终端与 IDE](./docs/04-cli-vscode-isolation.md) |
 | 规则还在，升级 Node 或 Claude 扩展后却又能直连 | 看升级后实际运行的 `claude.exe` 在哪里。全局 CLI 和扩展自带的副本都要纳入规则。[防火墙与程序路径](./docs/05-firewall-killswitch-and-testing.md) |
+| CLI 可以改笔记，却不能运行终端命令 | 默认 `notes` 模式主动禁用命令与网页工具；需要编码时用切换脚本选择 `code`。两者都不把测试运行器放入全局免确认白名单。[双模式与 Hook 边界](./docs/04-cli-vscode-isolation.md) |
+| CMD / Git Bash / `-NoProfile` 没加载函数 | 安装受控 shim，再检查实际命令解析路径；升级后重验。按路径的 WFP 规则仍需独立验收。[统一启动门禁](./docs/04-cli-vscode-isolation.md) |
+| 网关隧道停掉，旧连接仍尝试从 WAN 出去 | `output` 的 WAN 丢弃必须早于连接跟踪放行；同步修复 DHCP、MSS 与 HTTP/3 回退。[修正版网关蓝图](./docs/06-claude-desktop-architecture.md) |
 | 开日常的 VS Code，也加载了 Claude 扩展 | 检查隔离启动器是否同时指定 `--user-data-dir` 和 `--extensions-dir`。[VS Code 双目录隔离](./docs/04-cli-vscode-isolation.md) |
 | 管理器里出口正常，桌面 PWA 图标打开却变了 | 从管理器启动同一浏览器配置，再对照两次出口。桌面快捷方式可能带不全启动参数。[网页端启动方式](./docs/03-web-adspower-guide.md) |
 
@@ -181,7 +184,9 @@ claude-safe-workbench/
 │   ├── env.example.json                                # 单一配置中心模板（复制为 env.local.json）
 │   ├── sing-box.client.example.json                    # 客户端单出站无直连配置模板
 │   ├── sing-box.server.example.json                    # Linux 服务端 VLESS-Reality 模板
-│   ├── claude-vault.settings.example.json              # CLI 隔离金库配置模板
+│   ├── claude-vault.settings.example.json              # 基础金库环境模板
+│   ├── claude-vault.notes.settings.example.json        # 默认笔记模式：acceptEdits，禁命令/网页工具
+│   ├── claude-vault.code.settings.example.json         # 受控编码模式：无全局代码执行 allow
 │   ├── vscode-isolated.settings.example.json           # 隔离版 VS Code 设置模板
 │   ├── nftables-gateway.example.conf                   # [蓝图] Hyper-V 旁路网关 nftables 防漏规则
 │   ├── com.claude-safe-workbench.sing-box.plist.example # [macOS] 用户级 LaunchAgent 模板
@@ -211,7 +216,9 @@ claude-safe-workbench/
 如果这份手记帮你找到了一个漏掉的进程，欢迎点颗 Star。要是你复测出了不一样的结果，我更想知道你是在哪一步发现的。
 
 - **Mac 用户**可以按[六项验收清单](./docs/08-macos-dual-channel-and-isolation.md)记录哪些场景跑通、哪些还没测。
-- **测试 Desktop 蓝图**时，最有用的反馈是长连接传输中停掉隧道后，网关 WAN 口有没有看到客机直出的报文。第 06 章的网关模板会重置规则集，请只在专用测试网关 VM 中使用。[网关验收矩阵](./docs/06-claude-desktop-architecture.md)
+- **测试 Desktop 蓝图**时，最有用的反馈是长连接传输中停掉隧道后，网关 WAN 口有没有看到客机直出的报文。第 06 章的网关模板只管理自己的表；仍应先在专用测试网关 VM 中验收，不能视为已验证的部署脚本。[网关验收矩阵](./docs/06-claude-desktop-architecture.md)
 - **Windows 升级后出现回归**，请写下升级了哪个组件、哪一步开始异常，以及预期和实际结果。把真实 IP、用户名路径、设备标识和凭据从日志、截图中去掉，再[提 Issue](https://github.com/yanhao3214/claude-safe-workbench/issues)。
 
-提交 PR 前，先 `git add` 本次要公开的文件，再运行[脱敏审计](./scripts/audit-secrets.ps1)。脚本会检查工作区文本和暂存区内容，截图里的可见文字还要自己看一遍。
+提交 PR 前，先 `git add` 本次要公开的文件，再运行[脱敏审计](./scripts/audit-secrets.ps1)。脚本会检查工作区文本和完整 Git 索引，包括审计脚本自身；可用仓库外的 `-PrivateTermsFile` JSON 字符串数组补充私人域名、端口、城市、机构及软件标识。不要将这份词表提交。截图里的可见文字还要自己看一遍。
+
+Windows 离线回归入口见 [`tests/run-offline.ps1`](./tests/run-offline.ps1)；分别在 PowerShell 5.1 和 7 下执行。语法与模拟通过不等于真实防火墙、隧道或 VM 已验收；第 05、06 章分别保留实机检查清单。

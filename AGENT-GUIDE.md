@@ -1,6 +1,6 @@
 # 给本机 AI Agent 的执行指南（AGENT-GUIDE）
 
-> **用途**：当用户把本仓库发给你（无论是 Claude Code、Codex、Antigravity 还是其他本地编程 Agent）并要求“帮我按这个项目搭建/检查环境”时，请严格按本指南的流程、参数契约与安全边界执行。
+> **用途**：当用户把本仓库发给你（无论是哪一种本地编程 Agent）并要求“帮我按这个项目搭建/检查环境”时，请严格按本指南的流程、参数契约与安全边界执行。
 
 ---
 
@@ -51,10 +51,11 @@
 | `expectedExitIp` | 你的专属纯净出口公网 IPv4（如 VPS 公网 IP） | 由用户提供或从 VPS 部署输出读取 |
 | `expectedCity` / `expectedCountry` / `expectedOrg` | 预期出口城市、两位国家码、ASN/运营商名 | 用于体检脚本展示核对，可从 IPPure/ipinfo 查询 |
 | `targetTimezone` | 注入给 CLI / 隔离 VS Code 的 IANA 时区（如 `America/Los_Angeles`） | 与你的目标出口所在时区一致 |
-| `localProxyHost` / `localProxyPort` | 本地隔离 `sing-box` 监听地址与端口（默认 `127.0.0.1` / `10890`） | 确认端口未与用户主代理（如 `7890`/`7897`）冲突 |
+| `localProxyHost` / `localProxyPort` | 本地隔离 `sing-box` 监听地址与端口（默认 `127.0.0.1` / `10890`） | 确认端口未与用户主代理或其他隔离实例冲突 |
 | `tunnelDir` | 放置 `sing-box.exe` 与日志/备份的目录；留空 `""` 则默认使用仓库根目录 | 建议留空或指定一个独立固定目录 |
 | `singBoxExePath` / `singBoxConfigPath` | 留空 `""` 时自动解析 `<tunnelDir>\bin\sing-box.exe` 与 `config\sing-box.client.local.json` | 仅当用户把二进制放在自定义目录时填写 |
 | `claudeVaultDir` | CLI 专属隔离配置金库目录（如 `%USERPROFILE%\.claude-isolated`） | **严禁**填成默认的 `%USERPROFILE%\.claude` |
+| `claudeExePath` | 可选的原生 `claude.exe` 路径，留空则自动发现；不能指向 shim | 需要稳定定位或多安装并存时在本机配置中填写 |
 | `vscodeDataDir` | 隔离版 VS Code 独立数据目录（扩展会自动放在其下 `extensions\`） | 与日常 VS Code 的 `%APPDATA%\Code` 物理隔开 |
 | `vscodeExePath` | 本机 `code.cmd` 路径 | 运行 `(Get-Command code.cmd).Source` 自动探测 |
 | `adspowerKernelRoot` | AdsPower 内核根目录（默认 `%APPDATA%\adspower_global\cwd_global`） | 全量模式要求在此目录下找到 `SunBrowser.exe`。仅保护 CLI 时可留空，安装规则时选 `-Scope CliOnly` |
@@ -67,7 +68,7 @@
 - `outbounds[0].server`：VPS 公网 IPv4；
 - `outbounds[0].server_port`：Reality 监听端口（如 `8443`）；
 - `outbounds[0].uuid`、`tls.server_name`、`tls.reality.public_key`、`tls.reality.short_id`：与服务端部署脚本输出一致；
-- `outbounds[0].bind_interface`：台式机固定有线网时，运行 `Get-NetAdapter | Where-Object Status -eq Up` 读取物理网卡别名（如 `以太网` 或 `Ethernet`）填入；**如果是频繁切换 Wi-Fi/有线的笔记本，可删除 `bind_interface` 字段**，仅保留 `"route": { "auto_detect_interface": true }`。
+- `outbounds[0].bind_interface`：台式机固定有线网时，运行 `Get-NetAdapter | Where-Object Status -eq Up` 读取物理网卡别名（如 `以太网` 或 `Ethernet`）填入；**频繁切换 Wi-Fi/有线时可以省略 `bind_interface`，但门禁仍要求外层连接的源地址属于当前 Up 的物理网卡，不能落在虚拟接口上**；继续保留 `"route": { "auto_detect_interface": true }`。
 
 ---
 
@@ -90,4 +91,16 @@
    - 运行 [`scripts/windows/check-env.ps1`](./scripts/windows/check-env.ps1)（确认在 Windows PowerShell 5.1 与 PowerShell 7 下均返回退出码 `0`）；
    - 在无真实凭据的测试虚拟机中，先验证同一 `claude.exe` 无代理访问自有端点可达，再安装规则复测，并核对本机 5157 事件的程序路径、目标和过滤器来源。只有静态体检或缺少受控端点时，按实际证据报告验证范围。参见[第 05 章的阻断验收步骤](./docs/05-firewall-killswitch-and-testing.md)。
    - 验收 Hyper-V 网关时，在持续传输期间停止网关隧道，并在 WAN 口抓包。既有连接的重传和新连接都应被拦截；记录抓包结果。[网关验收矩阵](./docs/06-claude-desktop-architecture.md)
-7. **交付操作回执**。交代日常使用的[环境体检](./scripts/windows/一键环境体检.bat)、[CLI 启动](./scripts/windows/启动-Claude-Code终端.bat)、[VS Code 启动](./scripts/windows/启动-VSCode-Claude安全版.bat)和[规则撤销](./scripts/windows/撤销-防火墙物理熔断.bat)入口。提交文件时，在 `git add` 后运行[隐私审计](./scripts/audit-secrets.ps1)。如果暂存内容命中，修正并重新暂存，或撤下该文件，再执行审计。
+7. **选择 CLI 模式并校验门禁**：默认使用 `switch-claude-mode.ps1 -Mode notes`，需要执行代码时再显式切为 `code`。先运行切换脚本初始化金库并渲染 Hook 绝对路径，启动器不会自动写入较弱的默认配置；不能直接复制模板后宣称生效。金库统一使用 `acceptEdits`，禁止将 `npm test` / `pytest` / `npx` 放入全局 allow。Hook 自身异常返回 2；启动失败/超时闭锁还依赖支持 `onFailure: "block"` 的 Claude Code v2.1.295 或更新版本。[模式与版本要求](./docs/04-cli-vscode-isolation.md)
+   - PowerShell Profile、CLI 启动器及受控 shim 必须进入 `Invoke-IsolatedClaudeCli`。检查 `ActiveStore` 中当前二进制所有硬链接的全 Profile、全协议、全端口及全接口覆盖，核验 `sing-box` 监听 PID、外层物理接口连接、金库及项目配置。不要只测出口 IP 就宣布门禁通过。
+   - 多账号分别指定 `-VaultDir`、`-ProxyUrl`、`-ExpectedIp`，每个代理端口须有独立已验证的隧道配置；共享项目只交换任务文件，禁止子进程互调其他 Agent。
+   - `All` 模式浏览器目标不能为空。蓝绿更新只能用 `$newNames` 单独证明新代完整生效，不能借旧代凑覆盖；UAC 子进程使用 `-Wait -PassThru` 并返回真实 `ExitCode`。
+8. **交付操作回执**。交代日常使用的[环境体检](./scripts/windows/一键环境体检.bat)、[CLI 启动](./scripts/windows/启动-Claude-Code终端.bat)、[VS Code 启动](./scripts/windows/启动-VSCode-Claude安全版.bat)和[规则撤销](./scripts/windows/撤销-防火墙物理熔断.bat)入口。提交文件时，在 `git add` 后运行[隐私审计](./scripts/audit-secrets.ps1)。如果暂存内容命中，修正并重新暂存，或撤下该文件，再执行审计。
+
+## 五、网页与 Desktop 的交付边界
+
+网页端先按[第 03 章速查表](./docs/03-web-adspower-guide.md)核对：不启用 Claude in Chrome，不跨区绑定外部个人连接器或 Duet OAuth，不加 DOM 注入扩展；护眼 CSS 仅本地 USER 级规则，不加载脚本或远端资源。升档一次只改变必要变量，账号资料保持真实。
+
+Desktop 仍是蓝图。先确认当前 Cowork 任务是否在云端，不为个人版新任务默认开启嵌套虚拟化。建议专用 USB 有线网卡连接网关 WAN，工作 VM 只接 Private 网卡；VMBus 仅挂独立数据卷，外层 Hyper-V Extended ACL 必须独立验收。OAuth 在 VM 内闭环完成，登录后禁止快照回滚或复制带会话的 VM。[修正版网关与完整验收矩阵](./docs/06-claude-desktop-architecture.md)
+
+提交前解析全部 PowerShell 脚本并运行 `tests/` 离线回归，随后暂存改动，再运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\audit-secrets.ps1`。使用仓库外私人词表补充域名、端口和身份信息检查；只报告类别、位置和计数。审计 0 告警后展示状态、差异统计和验证范围，等待用户确认提交与推送。

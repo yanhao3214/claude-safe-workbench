@@ -92,7 +92,7 @@ selfCount = 0
 Set procs = wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'wscript.exe'")
 For Each proc In procs
     If Not IsNull(proc.CommandLine) Then
-        If InStr(1, proc.CommandLine, WScript.ScriptFullName, vbTextCompare) > 0 Or InStr(1, proc.CommandLine, "start-tunnel-silent.vbs", vbTextCompare) > 0 Then
+        If InStr(1, proc.CommandLine, WScript.ScriptFullName, vbTextCompare) > 0 Then
             selfCount = selfCount + 1
         End If
     End If

@@ -15,7 +15,8 @@ $ruleGroup = if ($PSBoundParameters.ContainsKey("RuleGroup")) {
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "[ClaudeGuard] 正在请求 Windows 管理员权限以撤销防火墙熔断规则..." -ForegroundColor Yellow
-    exit (Start-ElevatedWorkbenchScript -ScriptPath $PSCommandPath -Parameters @{ RuleGroup = $ruleGroup })
+    $elevatedExitCode = Start-ElevatedWorkbenchScript -ScriptPath $PSCommandPath -Parameters @{ RuleGroup = $ruleGroup }
+    exit $elevatedExitCode
 }
 
 Write-Host "=== 撤销 Claude Safe Workbench 防火墙物理熔断规则 ===" -ForegroundColor Cyan

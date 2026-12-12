@@ -1,5 +1,6 @@
 * text=auto
 *.sh text eol=lf
+scripts/windows/shims/claude text eol=lf
 *.conf text eol=lf
 *.plist.example text eol=lf
 scripts/macos/*.py text eol=lf

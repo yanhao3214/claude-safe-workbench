@@ -75,6 +75,7 @@ function Get-WorkbenchConfig {
         LocalProxyPort            = $proxyPort
         TunnelProxyUrl            = "http://${proxyHost}:${proxyPort}"
         ClaudeVaultDir            = $vaultDir
+        ClaudeExePath             = Expand-WorkbenchPath -RawPath $cfg.claudeExePath -CallerUserProfile $CallerUserProfile
         VSCodeDataDir             = $vscodeDataDir
         VSCodeExtDir              = $vscodeExtDir
         VSCodeExePath             = $vscodeExe
@@ -128,17 +129,18 @@ function Start-ElevatedWorkbenchScript {
         $value = $codeGen::EscapeSingleQuotedStringContent($Parameters[$key])
         $command += " -$key '$value'"
     }
-    $command += "`nexit `$LASTEXITCODE"
+    $command = "try {`n" + $command + "`nexit `$LASTEXITCODE`n} catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $process = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -Verb RunAs -Wait -PassThru
-    return $process.ExitCode
+    if ($null -eq $process.ExitCode) { throw "Elevated process did not return an exit code." }
+    return [int]$process.ExitCode
 }
 
 function Get-TrustedCurlPath {
     $sysCurl = Join-Path $env:SystemRoot "System32\curl.exe"
-    if (Test-Path $sysCurl) { return $sysCurl }
-    return "curl.exe"
+    if (-not (Test-Path -LiteralPath $sysCurl -PathType Leaf)) { throw "Windows curl.exe is missing." }
+    return $sysCurl
 }
 
 function Test-BlockedParentHost {
@@ -154,13 +156,14 @@ function Test-BlockedParentHost {
     if (-not [string]::IsNullOrWhiteSpace($Cfg.BlockedParentProcessRegex)) {
         try {
             $curPid = $PID
-            for ($i = 0; $i -lt 8 -and $curPid -gt 0; $i++) {
+            for ($i = 0; $i -lt 32 -and $curPid -gt 0; $i++) {
                 $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $curPid" -ErrorAction Stop
                 if (-not $proc) { break }
                 if ($proc.Name -match $Cfg.BlockedParentProcessRegex) { return $true }
+                if ([int]$proc.ParentProcessId -eq $curPid) { throw 'Invalid process ancestry.' }
                 $curPid = [int]$proc.ParentProcessId
             }
-        } catch {}
+        } catch { throw "Cannot verify parent process ancestry: $($_.Exception.Message)" }
     }
 
     return $false
@@ -168,30 +171,10 @@ function Test-BlockedParentHost {
 
 function Ensure-ClaudeVaultInitialized {
     param([Parameter(Mandatory = $true)]$Cfg)
-
-    if (-not (Test-Path $Cfg.ClaudeVaultDir)) {
-        New-Item -ItemType Directory -Force -Path $Cfg.ClaudeVaultDir | Out-Null
-    }
-    $vaultSettings = Join-Path $Cfg.ClaudeVaultDir "settings.json"
-    if (-not (Test-Path $vaultSettings)) {
-        $settingsObj = [ordered]@{
-            env = [ordered]@{
-                HTTP_PROXY                              = $Cfg.TunnelProxyUrl
-                HTTPS_PROXY                             = $Cfg.TunnelProxyUrl
-                ALL_PROXY                               = $Cfg.TunnelProxyUrl
-                NO_PROXY                                = "localhost,127.0.0.1,::1"
-                TZ                                      = $Cfg.TargetTimezone
-                DISABLE_TELEMETRY                       = "1"
-                DISABLE_ERROR_REPORTING                 = "1"
-                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
-                DO_NOT_TRACK                            = "1"
-            }
-        }
-        $jsonText = $settingsObj | ConvertTo-Json -Depth 4
-        [System.IO.File]::WriteAllText($vaultSettings, $jsonText, [System.Text.UTF8Encoding]::new($false))
-    }
+    # Initialization is explicit: switch-claude-mode.ps1. Missing or changed policy fails closed.
+    . (Join-Path $PSScriptRoot 'claude-policy.ps1')
+    return (Assert-IsolatedClaudePolicy -Cfg $Cfg)
 }
-
 function Start-IsolatedTunnelIfNeeded {
     param([Parameter(Mandatory = $true)]$Cfg)
 
@@ -213,7 +196,7 @@ function Start-IsolatedTunnelIfNeeded {
         if (-not $started) {
             $vbsPath = Join-Path $PSScriptRoot "start-tunnel-silent.vbs"
             if (Test-Path $vbsPath) {
-                Start-Process -FilePath (Join-Path $env:SystemRoot "System32\wscript.exe") -ArgumentList "`"$vbsPath`"" | Out-Null
+                Start-Process -FilePath (Join-Path $env:SystemRoot "System32\wscript.exe") -ArgumentList "`"$vbsPath`"" -WindowStyle Hidden | Out-Null
             }
         }
         Start-Sleep -Seconds 2
@@ -229,6 +212,9 @@ function Test-IsolatedTunnel {
     }
 
     Start-IsolatedTunnelIfNeeded -Cfg $Cfg
+
+    $identity = Test-IsolatedTunnelIdentity -Cfg $Cfg
+    if (-not $identity.Passed) { throw ($identity.Issues -join '; ') }
 
     $curlExe = Get-TrustedCurlPath
     $savedNoProxyUpper = [Environment]::GetEnvironmentVariable("NO_PROXY", "Process")
@@ -248,6 +234,7 @@ function Test-IsolatedTunnel {
                         Write-Host "[ClaudeGuard] 拦截启动：当前出口 IP 为 '$($info.ip)'，不是预期专属 IP '$($Cfg.ExpectedExitIp)'！" -ForegroundColor Red
                         return $null
                     }
+                    Assert-IsolatedTunnelProbeIdentity -Cfg $Cfg -OwningProcess $identity.OwningProcess
                     return $info
                 }
             } catch {}
@@ -262,6 +249,7 @@ function Test-IsolatedTunnel {
                         Write-Host "[ClaudeGuard] 拦截启动：备用检测出口 IP 为 '$fbIp'，不是预期专属 IP '$($Cfg.ExpectedExitIp)'！" -ForegroundColor Red
                         return $null
                     }
+                    Assert-IsolatedTunnelProbeIdentity -Cfg $Cfg -OwningProcess $identity.OwningProcess
                     return [pscustomobject]@{
                         ip      = $Cfg.ExpectedExitIp
                         city    = $Cfg.ExpectedCity
@@ -283,7 +271,10 @@ function Test-IsolatedTunnel {
 function Set-IsolatedClaudeEnv {
     param([Parameter(Mandatory = $true)]$Cfg)
 
-    Ensure-ClaudeVaultInitialized -Cfg $Cfg
+    $settings = Ensure-ClaudeVaultInitialized -Cfg $Cfg
+    foreach ($property in $settings.env.PSObject.Properties) {
+        [Environment]::SetEnvironmentVariable($property.Name, [string]$property.Value, 'Process')
+    }
     $env:CLAUDE_CONFIG_DIR = $Cfg.ClaudeVaultDir
     $env:HTTP_PROXY = $Cfg.TunnelProxyUrl
     $env:HTTPS_PROXY = $Cfg.TunnelProxyUrl
@@ -301,22 +292,23 @@ function Invoke-WithIsolatedClaudeEnv {
         [Parameter(Mandatory = $true)]$Cfg,
         [Parameter(Mandatory = $true)][scriptblock]$Action
     )
-    $vars = @(
-        "CLAUDE_CONFIG_DIR",
-        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-        "TZ", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DO_NOT_TRACK"
-    )
     $saved = @{}
-    foreach ($v in $vars) {
-        $saved[$v] = [Environment]::GetEnvironmentVariable($v, "Process")
+    foreach ($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()) {
+        $saved[$entry.Key] = $entry.Value
     }
+    $keep = @('SystemRoot','WINDIR','SystemDrive','COMSPEC','PATH','PATHEXT','TEMP','TMP','USERPROFILE','APPDATA','LOCALAPPDATA','HOMEDRIVE','HOMEPATH','ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData','CommonProgramFiles','OS','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','TERM','COLORTERM')
     try {
+        foreach ($key in @($saved.Keys)) {
+            if ($keep -notcontains $key) { [Environment]::SetEnvironmentVariable($key, $null, 'Process') }
+        }
         Set-IsolatedClaudeEnv -Cfg $Cfg
         & $Action
     } finally {
-        foreach ($v in $vars) {
-            [Environment]::SetEnvironmentVariable($v, $saved[$v], "Process")
+        foreach ($key in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+            [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+        }
+        foreach ($key in $saved.Keys) {
+            [Environment]::SetEnvironmentVariable($key, [string]$saved[$key], 'Process')
         }
     }
 }
@@ -378,28 +370,13 @@ function Get-ExpectedFirewallTargets {
         }
     }
 
-    # 1. Resolve global Claude CLI binary from claude.cmd / PATH (or npm global fallback)
-    $cliCandidates = New-Object System.Collections.Generic.List[string]
-    $claudeCmdObj = Get-Command claude.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($claudeCmdObj -and $claudeCmdObj.Source) {
-        $cmdDir = Split-Path $claudeCmdObj.Source -Parent
-        $fromCmd = Join-Path $cmdDir "node_modules\@anthropic-ai\claude-code\bin\claude.exe"
-        if (Test-Path $fromCmd) { $cliCandidates.Add($fromCmd) }
+    # Resolve the native binary directly; never invoke the PATH shim from this library.
+    try {
+        $nativeExe = Get-IsolatedClaudeExecutable -Cfg $Cfg
+        & $addResolved 'ClaudeCLI' $nativeExe
+    } catch {
+        if ($Strict) { throw }
     }
-    $npm = Get-Command npm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($npm) {
-        $npmPrefix = & $npm.Source prefix -g 2>$null
-        if ($LASTEXITCODE -eq 0 -and $npmPrefix) {
-            $fromNpm = Join-Path ($npmPrefix.Trim()) "node_modules\@anthropic-ai\claude-code\bin\claude.exe"
-            if ((Test-Path $fromNpm) -and ($cliCandidates -notcontains $fromNpm)) {
-                $cliCandidates.Add($fromNpm)
-            }
-        }
-    }
-    foreach ($c in $cliCandidates) {
-        & $addResolved "ClaudeCLI" $c
-    }
-
     # 2. Resolve any bundled claude.exe under isolated VS Code extensions directory
     if (Test-Path $Cfg.VSCodeExtDir) {
         $extBins = Get-ChildItem $Cfg.VSCodeExtDir -Filter "claude.exe" -Recurse -ErrorAction SilentlyContinue
@@ -431,71 +408,149 @@ function Get-ExpectedFirewallTargets {
     return $targets.ToArray()
 }
 
-function Test-FirewallProtection {
+function Test-IsolatedFirewallProtection {
     param(
         [Parameter(Mandatory = $true)]$Cfg,
         [bool]$IncludeSunBrowser = $true,
-        [string]$PolicyStore = "ActiveStore"
+        [string]$PolicyStore = 'ActiveStore',
+        [string[]]$RuleNames,
+        [object[]]$Targets
     )
-    $issues = New-Object System.Collections.Generic.List[string]
-
-    $profiles = Get-NetFirewallProfile -PolicyStore $PolicyStore -ErrorAction SilentlyContinue
-    foreach ($prof in $profiles) {
-        if ("$($prof.Enabled)" -ne "True") {
-            $issues.Add("Windows 防火墙配置文件 $($prof.Name) 未启用 (Enabled=$($prof.Enabled))")
-        }
-    }
-
+    $issues = New-Object 'System.Collections.Generic.List[string]'
+    $activeRules = @(); $resolved = @()
     try {
-        $ruleGroup = Resolve-WorkbenchFirewallGroup -RuleGroup $Cfg.FirewallRuleGroup
-        $targets = Get-ExpectedFirewallTargets -Cfg $Cfg -IncludeSunBrowser:$IncludeSunBrowser -Strict
-    } catch {
-        $issues.Add("目标路径解析异常: $($_.Exception.Message)")
-        return [pscustomobject]@{ Passed = $false; TargetCount = 0; ActiveRuleCount = 0; Targets = @(); Issues = $issues.ToArray() }
-    }
-
-    if ($targets.Count -eq 0) {
-        $issues.Add("未发现任何需要保护的目标程序路径 (请确认已安装 claude CLI 或 AdsPower)")
-        return [pscustomobject]@{ Passed = $false; TargetCount = 0; ActiveRuleCount = 0; Targets = @(); Issues = $issues.ToArray() }
-    }
-
-    $activeRules = @(Get-WorkbenchFirewallRules -RuleGroup $ruleGroup -PolicyStore $PolicyStore |
-        Where-Object { "$($_.Enabled)" -eq "True" -and "$($_.Action)" -eq "Block" -and "$($_.Direction)" -eq "Outbound" })
-
-    $ruleDetails = foreach ($r in $activeRules) {
-        $app = ($r | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue).Program
-        $addrs = @((($r | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue).RemoteAddress))
-        $proto = ($r | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).Protocol
-        [pscustomobject]@{
-            Name    = $r.Name
-            Program = $app
-            Addrs   = $addrs
-            Proto   = "$proto"
+        $profiles = @(Get-NetFirewallProfile -PolicyStore $PolicyStore -ErrorAction Stop)
+        foreach ($name in @('Domain','Private','Public')) {
+            $profile = @($profiles | Where-Object { [string]$_.Name -eq $name })
+            if ($profile.Count -ne 1 -or [string]$profile[0].Enabled -ne 'True') {
+                $issues.Add("Firewall profile $name is missing or disabled.")
+            }
         }
-    }
-
-    foreach ($t in $targets) {
-        $matching = @($ruleDetails | Where-Object {
-            $_.Program -and ([string]::Equals($_.Program, $t.Path, [System.StringComparison]::OrdinalIgnoreCase)) -and ($_.Proto -eq "Any")
-        })
-
-        $hasV4 = @($matching | Where-Object {
-            ($_.Addrs -contains "0.0.0.0-126.255.255.255") -and ($_.Addrs -contains "128.0.0.0-255.255.255.255")
-        }).Count -gt 0
-
-        $hasV6 = @($matching | Where-Object {
-            (($_.Addrs -contains "::") -or ($_.Addrs -contains "::/128")) -and ($_.Addrs -contains "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
-        }).Count -gt 0
-
-        if (-not $hasV4) { $issues.Add("缺少 IPv4 非回环阻断规则: [$($t.Tag)] $($t.Path)") }
-        if (-not $hasV6) { $issues.Add("缺少 IPv6 非回环阻断规则: [$($t.Tag)] $($t.Path)") }
-    }
-
-    return [pscustomobject]@{
-        Passed          = ($issues.Count -eq 0)
-        TargetCount     = $targets.Count
-        ActiveRuleCount = $activeRules.Count
-        Targets         = $targets
-        Issues          = $issues.ToArray()
-    }
+        $ruleGroup = Resolve-WorkbenchFirewallGroup -RuleGroup $Cfg.FirewallRuleGroup
+        $resolved = if ($PSBoundParameters.ContainsKey('Targets')) { @($Targets) } else {
+            @(Get-ExpectedFirewallTargets -Cfg $Cfg -IncludeSunBrowser:$IncludeSunBrowser -Strict)
+        }
+        if ($resolved.Count -eq 0) { throw 'No protected executable targets were resolved.' }
+        if ($IncludeSunBrowser -and @($resolved | Where-Object { $_.Category -like 'SunBrowser*' }).Count -eq 0) {
+            throw 'Browser protection requested but no browser target was resolved.'
+        }
+        $activeRules = @(Get-WorkbenchFirewallRules -RuleGroup $ruleGroup -PolicyStore $PolicyStore)
+        if ($PSBoundParameters.ContainsKey('RuleNames')) {
+            if (@($RuleNames).Count -eq 0) { throw 'New generation rule list is empty.' }
+            $activeRules = @($activeRules | Where-Object { $RuleNames -contains $_.Name })
+            foreach ($name in $RuleNames) {
+                if (@($activeRules | Where-Object Name -eq $name).Count -ne 1) { $issues.Add("New rule missing or ambiguous: $name") }
+            }
+        }
+        $details = foreach ($rule in $activeRules) {
+            $app = $rule | Get-NetFirewallApplicationFilter -ErrorAction Stop
+            $address = $rule | Get-NetFirewallAddressFilter -ErrorAction Stop
+            $port = $rule | Get-NetFirewallPortFilter -ErrorAction Stop
+            $interface = $rule | Get-NetFirewallInterfaceFilter -ErrorAction Stop
+            $interfaceType = $rule | Get-NetFirewallInterfaceTypeFilter -ErrorAction Stop
+            $service = $rule | Get-NetFirewallServiceFilter -ErrorAction Stop
+            $profileNames = @(([string]$rule.Profile -split ',') | ForEach-Object { $_.Trim() })
+            $allProfiles = ([string]$rule.Profile -in @('Any','0','7')) -or
+                (@($profileNames | Sort-Object -Unique).Count -eq 3 -and
+                    @('Domain','Private','Public' | Where-Object { $profileNames -notcontains $_ }).Count -eq 0)
+            $unrestricted = $allProfiles -and [string]$rule.Enabled -eq 'True' -and
+                [string]$rule.Action -eq 'Block' -and [string]$rule.Direction -eq 'Outbound' -and
+                [string]$port.Protocol -in @('Any','256') -and
+                [string]$port.LocalPort -eq 'Any' -and [string]$port.RemotePort -eq 'Any' -and
+                [string]$address.LocalAddress -eq 'Any' -and
+                [string]$interface.InterfaceAlias -eq 'Any' -and [string]$interfaceType.InterfaceType -eq 'Any' -and
+                [string]$service.Service -eq 'Any'
+            [pscustomobject]@{ Program=$app.Program; Addresses=@($address.RemoteAddress); Unrestricted=$unrestricted }
+            if ($PSBoundParameters.ContainsKey('RuleNames') -and -not $unrestricted) { $issues.Add("New rule has narrowed filters: $($rule.Name)") }
+        }
+        foreach ($target in $resolved) {
+            $matching = @($details | Where-Object { $_.Unrestricted -and [string]::Equals($_.Program,$target.Path,[StringComparison]::OrdinalIgnoreCase) })
+            $v4 = @($matching | Where-Object { $_.Addresses -contains $script:ExpectedIPv4NonLoopback[0] -and $_.Addresses -contains $script:ExpectedIPv4NonLoopback[1] }).Count -gt 0
+            $v6 = @($matching | Where-Object { ($_.Addresses -contains '::' -or $_.Addresses -contains '::/128') -and $_.Addresses -contains $script:ExpectedIPv6NonLoopback[1] }).Count -gt 0
+            if (-not $v4) { $issues.Add("Missing unrestricted IPv4 block: $($target.Tag)") }
+            if (-not $v6) { $issues.Add("Missing unrestricted IPv6 block: $($target.Tag)") }
+        }
+    } catch { $issues.Add("Firewall verification failed: $($_.Exception.Message)") }
+    [pscustomobject]@{ Passed=($issues.Count -eq 0); TargetCount=$resolved.Count; ActiveRuleCount=$activeRules.Count; Targets=$resolved; Issues=$issues.ToArray() }
 }
+
+function Test-FirewallProtection {
+    param([Parameter(Mandatory = $true)]$Cfg, [bool]$IncludeSunBrowser = $true, [string]$PolicyStore = 'ActiveStore')
+    Test-IsolatedFirewallProtection -Cfg $Cfg -IncludeSunBrowser:$IncludeSunBrowser -PolicyStore $PolicyStore
+}
+
+function Get-IsolatedClaudeExecutable {
+    param([Parameter(Mandatory = $true)]$Cfg)
+    if ($Cfg.ClaudeExePath) {
+        if (-not (Test-Path -LiteralPath $Cfg.ClaudeExePath -PathType Leaf) -or [IO.Path]::GetFileName($Cfg.ClaudeExePath) -ne 'claude.exe') {
+            throw 'claudeExePath must identify the installed native claude.exe.'
+        }
+        return [IO.Path]::GetFullPath($Cfg.ClaudeExePath)
+    }
+    foreach ($command in @(Get-Command claude.exe,claude.cmd -All -CommandType Application -ErrorAction SilentlyContinue)) {
+        if ([IO.Path]::GetExtension($command.Source) -eq '.exe') { return $command.Source }
+        $candidate = Join-Path (Split-Path $command.Source -Parent) 'node_modules\@anthropic-ai\claude-code\bin\claude.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    throw 'Native claude.exe was not found. Set claudeExePath in env.local.json; a shim is not a native executable.'
+}
+
+function Resolve-IsolatedProfile {
+    param([Parameter(Mandatory = $true)]$Cfg, [string]$VaultDir, [string]$ProxyUrl, [string]$ExpectedIp)
+    $copy = $Cfg | Select-Object *
+    if ($VaultDir) { $copy.ClaudeVaultDir = Expand-WorkbenchPath -RawPath $VaultDir }
+    if ($ProxyUrl) { $copy.TunnelProxyUrl = $ProxyUrl }
+    if ($ExpectedIp) { $copy.ExpectedExitIp = $ExpectedIp }
+    $uri = [uri]$copy.TunnelProxyUrl
+    if ($copy.TunnelProxyUrl -notmatch '^http://127\.0\.0\.1:\d{1,5}/?$' -or -not $uri.IsAbsoluteUri -or $uri.Scheme -ne 'http' -or $uri.Host -ne '127.0.0.1' -or $uri.Port -lt 1 -or $uri.UserInfo -or $uri.AbsolutePath -ne '/' -or $uri.Query -or $uri.Fragment) {
+        throw 'ProxyUrl must be an HTTP loopback endpoint at 127.0.0.1 with no credentials or path.'
+    }
+    $copy.TunnelProxyUrl = $copy.TunnelProxyUrl.TrimEnd('/')
+    $copy.LocalProxyHost = $uri.Host; $copy.LocalProxyPort = $uri.Port
+    $ip = $null
+    if (-not [Net.IPAddress]::TryParse($copy.ExpectedExitIp,[ref]$ip) -or $ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { throw 'ExpectedIp must be an IPv4 address.' }
+    if (-not $copy.ClaudeVaultDir -or [IO.Path]::GetFullPath($copy.ClaudeVaultDir).TrimEnd('\') -eq (Join-Path $env:USERPROFILE '.claude')) { throw 'A dedicated non-default Claude vault is required.' }
+    return $copy
+}
+
+function Test-IsolatedTunnelIdentity {
+    param([Parameter(Mandatory = $true)]$Cfg, [switch]$RequirePhysicalConnection)
+    $issues = New-Object 'System.Collections.Generic.List[string]'
+    $owner = 0; $physical = $false
+    try {
+        $config = Get-Content -LiteralPath $Cfg.SingBoxConfigPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        $outbounds = @($config.outbounds)
+        if ($outbounds.Count -ne 1 -or $outbounds[0].type -ne 'vless') { throw 'Expected exactly one VLESS outbound and no direct fallback.' }
+        $outbound = $outbounds[0]
+        $remoteIp = $null
+        if (-not [Net.IPAddress]::TryParse([string]$outbound.server,[ref]$remoteIp) -or $remoteIp.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or [int]$outbound.server_port -lt 1 -or [int]$outbound.server_port -gt 65535) { throw 'VLESS server must be an explicit IPv4 address and valid port.' }
+        $inbounds = @($config.inbounds | Where-Object { $_.listen -eq $Cfg.LocalProxyHost -and [int]$_.listen_port -eq $Cfg.LocalProxyPort -and $_.type -in @('mixed','http') })
+        if ($inbounds.Count -ne 1) { throw 'Configured proxy inbound does not match the selected profile.' }
+        $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalAddress -eq $Cfg.LocalProxyHost -and $_.LocalPort -eq $Cfg.LocalProxyPort })
+        if ($listeners.Count -ne 1) { throw 'Expected exactly one loopback listener.' }
+        $owner = [int]$listeners[0].OwningProcess
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $owner" -ErrorAction Stop
+        if (-not $process -or -not [string]::Equals($process.ExecutablePath,$Cfg.SingBoxExePath,[StringComparison]::OrdinalIgnoreCase)) { throw 'Proxy listener does not belong to the configured sing-box executable.' }
+        $launchPattern = '^\s*"?' + [regex]::Escape($Cfg.SingBoxExePath) + '"?\s+run\s+(?:-c|--config)(?:=|\s+)"?' + [regex]::Escape($Cfg.SingBoxConfigPath) + '"?\s*$'
+        if ($process.CommandLine -notmatch $launchPattern) { throw 'Listener process must use the configured client file with a single run -c invocation.' }
+        $adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { [string]$_.Status -eq 'Up' -and $_.HardwareInterface })
+        if ($outbound.bind_interface) { $adapters = @($adapters | Where-Object { $_.Name -eq $outbound.bind_interface }) }
+        if ($adapters.Count -eq 0) { throw 'No selected physical network adapter is up.' }
+        $addresses = @($adapters | ForEach-Object { Get-NetIPAddress -InterfaceIndex $_.ifIndex -ErrorAction Stop } | ForEach-Object IPAddress)
+        $connections = @(Get-NetTCPConnection -State Established -ErrorAction Stop | Where-Object { $_.OwningProcess -eq $owner -and $_.RemoteAddress -eq $outbound.server -and $_.RemotePort -eq $outbound.server_port })
+        foreach ($connection in $connections) {
+            if ($addresses -notcontains $connection.LocalAddress) { throw 'Outer tunnel connection uses a nonphysical or unexpected interface.' }
+        }
+        $physical = $connections.Count -gt 0
+        if ($RequirePhysicalConnection -and -not $physical) { throw 'No established outer tunnel connection on the physical adapter was observed.' }
+    } catch { $issues.Add("Tunnel identity verification failed: $($_.Exception.Message)") }
+    [pscustomobject]@{Passed=($issues.Count -eq 0); OwningProcess=$owner; PhysicalConnection=$physical; Issues=$issues.ToArray()}
+}
+
+function Assert-IsolatedTunnelProbeIdentity {
+    param([Parameter(Mandatory = $true)]$Cfg, [int]$OwningProcess)
+    $after = Test-IsolatedTunnelIdentity -Cfg $Cfg -RequirePhysicalConnection
+    if (-not $after.Passed -or $after.OwningProcess -ne $OwningProcess) { throw 'Tunnel listener or physical uplink changed during the exit probe.' }
+}
+
+. (Join-Path $PSScriptRoot 'cli-guard.ps1')

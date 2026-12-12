@@ -42,6 +42,16 @@
     {
       "name": "DO_NOT_TRACK",
       "value": "1"
+    },
+    {
+      "name": "DISABLE_AUTOUPDATER",
+      "value": "1"
     }
-  ]
+  ],
+  "update.mode": "none",
+  "update.enableWindowsBackgroundUpdates": false,
+  "extensions.autoUpdate": false,
+  "extensions.autoCheckUpdates": false,
+  "git.autofetch": false,
+  "http.proxySupport": "override"
 }
